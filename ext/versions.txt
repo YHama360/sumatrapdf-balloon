@@ -1,0 +1,172 @@
+Project         Version    Date
+----------------------------------
+mupdf           1.28.6     2026-10-29
+  https://github.com/ArtifexSoftware/mupdf/releases/tag/1.28.6
+  our changes to the vendored tree are recorded in ext/patches/ (see its README)
+
+tesseract       5.5.2      2026-10-14
+  https://github.com/tesseract-ocr/tesseract
+  mupdf thirdparty submodule (Artifex fork), commit ad0f76d971946512a62c933f490c8111877eddaa
+  OCR for the mupdf tools (draw -F ocr.*). Only the LSTM engine and the
+  files mupdf's platform/win32/libtesseract.vcxproj compiles, plus
+  src/arch/dotproductneon.cpp (the vcxproj omits it; arm64 simddetect.cpp
+  calls DotProductNEON because __aarch64__ implies NEON). Headers of those
+  dirs plus include/tesseract. Needs eng.traineddata from tessdata_fast at run time.
+  One edit: ccutil.cpp calls GetModuleFileNameA (we build with UNICODE)
+
+leptonica       1.87.0     2026-10-14
+  https://github.com/DanBloomberg/leptonica
+  mupdf thirdparty submodule (Artifex fork), commit 7fbe9ea76d1e0c48a02b2ed371d24f92c7bac40c
+  image processing for tesseract; the files mupdf's libleptonica.vcxproj compiles and flipdetect.c, no image codecs
+
+zxing-cpp       2.3.0      2026-10-14
+  https://github.com/zxing-cpp/zxing-cpp
+  mupdf thirdparty submodule (Artifex fork), commit 742aef959e12a41eda494df78fd567c2e715ff57
+  barcode reading and writing for the mupdf tools (barcode); core/src only
+
+zint            2.13.0.9   2026-10-14
+  https://github.com/zint/zint
+  mupdf thirdparty submodule (Artifex fork), commit 7a9fdd6cd00cd5bfd0082705d934c13ef84f25e1
+  barcode writer zxing-cpp uses (ZXING_USE_ZINT); backend/ only
+
+libarchive     3.8.8      2026-06-23
+  https://github.com/libarchive/libarchive
+  https://github.com/libarchive/libarchive/releases/tag/v3.8.8
+  amalgamated into ext/a-libarchive by cmd/amalgam.ts -libarchive, see ext/a-libarchive/version.txt
+
+mujs           1.3.10
+  https://mujs.com/
+  https://github.com/ArtifexSoftware/mujs/commit/2c61a7bed7e7625c03c6e82e644a711ac4471c1e
+
+bzip2           1.0.8      2019-07-21
+  https://www.sourceware.org/bzip2/
+
+chmdec          dist       2026-11-24
+  https://github.com/kjk/chmdec
+  commit f25914d664515887bd6fa880f83ad618580318e0
+  amalgamated dist/chm.c + dist/chm.h only (was ext/libchm)
+
+freetype        2.14.3
+  https://github.com/ArtifexSoftware/thirdparty-freetype2/tree/artifex
+  mupdf thirdparty submodule, commit 0a0221a1347e2f1e07c395263540026e9a0aa7c7
+  amalgamated into ext/a-freetype by cmd/amalgam.ts -freetype, see ext/a-freetype/version.txt
+
+gumbo           ???
+  https://github.com/ArtifexSoftware/thirdparty-gumbo-parser/tree/artifex
+
+harfbuzz        13.0.1
+  https://harfbuzz.org
+  mupdf thirdparty submodule, commit c28ba35a1e6dc4b6b32e2b1d11fd2a408f6c86bb
+  amalgamated into ext/a-harfbuzz by cmd/amalgam.ts -harfbuzz, see ext/a-harfbuzz/version.txt
+
+jbig2dec        0.20
+  https://github.com/ArtifexSoftware/jbig2dec/commits/artifex
+  amalgamated into ext/a-jbig2dec by cmd/amalgam.ts -jbig2dec, see ext/a-jbig2dec/version.txt
+
+libjpeg-turbo   3.2.1      2026-10-27
+  https://github.com/libjpeg-turbo/libjpeg-turbo/tags
+  https://github.com/libjpeg-turbo/libjpeg-turbo/releases/tag/3.2.1
+  vendored src/ + simd/ (x86/x86-64 NASM); jconfig.h, jconfigint.h, jversion.h
+  hand-generated (v8 API). See ext/libjpeg-turbo/src/jconfig.h
+
+djvudec         main       2026-11-24
+  https://github.com/kjk/djvudec
+  commit b97d8c7d39a8aa8bffa766f0813e48135e7434e9
+  amalgamated dist/djvu.c + dist/djvu.h only
+
+libwebp         1.6.0      2025-06-30
+  https://github.com/webmproject/libwebp
+  https://github.com/webmproject/libwebp/releases/tag/v1.6.0
+  commit 4fa21912338357f89e4fd51cf2368325b59e9bd9
+  amalgamated into ext/a-libwebp by cmd/amalgam.ts -libwebp, see ext/a-libwebp/version.txt
+
+lzma            9.22b      2011-04-19
+  https://www.7-zip.org/sdk.html
+
+lcms2           2.19.1     (lcms2mt fork)
+  https://github.com/ArtifexSoftware/thirdparty-lcms2
+  mupdf thirdparty submodule, commit d69c64417c4a33a4629957fc0e08f4f4c5abcc3d
+  amalgamated into ext/a-lcms2 by cmd/amalgam.ts -lcms2, see ext/a-lcms2/version.txt
+
+MinHook         master     20201-01-1
+  https://github.com/TsudaKageyu/minhook
+
+openjpeg        2.5.4      (post-release dev snapshot)
+  mupdf thirdparty submodule, commit 957029eb875eee1118743f200cb86da9d8289de2
+
+brotli          1.2.1
+  https://github.com/google/brotli
+  mupdf thirdparty submodule, commit 05d2263409056fde56805e9cdabd2d31a1f1d427
+  amalgamated into ext/a-brotli by cmd/amalgam.ts -brotli, see ext/a-brotli/version.txt
+
+cmark-gfm       0.29.0.gfm.13
+  https://github.com/github/cmark-gfm
+  mupdf thirdparty submodule, commit 74e0f5b6b62bbdd1e262c92f4bb2c6c871c6307e
+  markdown parser for mupdf (FZ_ENABLE_MD); parser-only subset, generated
+  config headers copied into ext/cmark-gfm/src
+  our changes: extensions/highlight.c (==marked==), extensions/texmath.c
+  ($TeX$), and the inline special-character tables are per parser
+  (parser.h special_chars / skip_chars), not process-wide
+  extensions/autoheaderid.c: GitHub-style heading ids (cmark_gfm_heading_slug, also
+  used by MarkdownHeadingSlug), on the heading, not on an <a> around it
+
+synctex         1.16       2011-06-14
+  https://itexmac.sourceforge.net/SyncTeX.html
+  our changes (marked SumatraPDF): numbers parsed without setlocale()
+  (_synctex_strtod_c); a quoted .synctex name is read, not renamed
+
+UnRAR           7.1.6
+  https://www.rarlab.com/rar_add.htm
+  amalgamated into ext/a-unrar by cmd/amalgam.ts -unrar, see ext/a-unrar/version.txt
+
+zlib            1.3.2
+  https://www.zlib.net/
+
+zlib-ng         2.0.6      2021-12-24
+  https://github.com/zlib-ng/zlib-ng
+  https://github.com/zlib-ng/zlib-ng/tree/2.0.x
+
+extract         trunk
+  https://github.com/ArtifexSoftware/extract
+
+dav1d           1.5.5      2026-11-17
+  https://code.videolan.org/videolan/dav1d
+  https://code.videolan.org/videolan/dav1d/-/tags/1.5.5
+
+heicdec         dist       2026-12-02
+  https://github.com/kjk/heicdec
+  commit 8f1de636dc5e3deb5b3d805e36781f193242a78e
+  amalgamated dist/heic.c + dist/heic.h only
+  HEVC pure-C; AV1 via dav1d; unci via zlib/brotli when present.
+  Build flags: HEIC_HAVE_DAV1D, HEIC_HAVE_ZLIB, HEIC_HAVE_BROTLI.
+  Replaces libheif.
+
+darkmodelib     0.76.0     2026-08-23
+  https://github.com/ozone10/win32-darkmodelib
+  https://github.com/ozone10/win32-darkmodelib/commit/25298e8a92ed0fac8e17b3e6878df5bbd7a5d699
+
+jxldec          dist       2026-12-07
+  https://github.com/kjk/jxldec
+  commit 664a760e3b1bf9c4e32f054d11a4a38807ca418d
+  amalgamated dist/jxl.c + dist/jxl.h only
+  Replaces libjxl + highway + skcms for JPEG XL decode.
+
+microlighter    2.2.0      2026-09-11
+  https://github.com/davatron5000/microlighter
+  syntax highlighting of markdown code blocks (CSS Custom Highlight API)
+  ext/microlighter.min.js: core + all grammars bundled by cmd/update-microlighter.ts
+
+temml           0.14.0     2026-10-08
+  https://temml.org, https://github.com/ronkok/Temml
+  TeX math in markdown ($...$, $...$, ```math) to MathML
+  ext/temml.min.js, ext/temml.css (Temml-Local.css, font inlined) by cmd/update-temml.ts
+
+zopfli         1.0.3+     2024-04-11
+  https://github.com/google/zopfli
+  https://github.com/google/zopfli/commit/ccf9f0588d4a4509cb1040310ec122243e670ee6
+  amalgamated as ext/a-zopfli (zopfli.cpp + public headers + COPYING)
+
+gpui-kit-cpp-dist main    2026-12-04
+  https://github.com/kjk/gpui-kit-cpp-dist
+  commit 298663ef650f13a71b12624c96757d0b279df3fd
+  vendored into ext/gpui for ng; update with bun cmd/ng-update-gpui.ts

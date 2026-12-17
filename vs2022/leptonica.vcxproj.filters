@@ -1,0 +1,609 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Project ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup>
+    <Filter Include="ext">
+      <UniqueIdentifier>{7670880B-E279-887C-6BF5-9E7CD7FD937C}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="ext\leptonica">
+      <UniqueIdentifier>{040521FA-70C5-9C30-3900-E6ADA57FE10C}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="ext\leptonica\src">
+      <UniqueIdentifier>{1BA57F7D-87BB-7D13-D032-09353C884E9B}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="ext\mupdf">
+      <UniqueIdentifier>{81670DFD-EDD1-C173-3610-7319A2B99FC8}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="ext\mupdf\source">
+      <UniqueIdentifier>{81EE8CEC-6DE7-AB3E-9619-91C382718B4A}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="ext\mupdf\source\fitz">
+      <UniqueIdentifier>{8D634700-F9CF-02FB-C2C3-9A582EEF2463}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="src">
+      <UniqueIdentifier>{2DAB880B-99B4-887C-2230-9F7C8E38947C}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="src\mupdf">
+      <UniqueIdentifier>{788FB2B5-E4F9-662C-2D38-18D299E14481}</UniqueIdentifier>
+    </Filter>
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="..\ext\leptonica\src\allheaders.h">
+      <Filter>ext\leptonica\src</Filter>
+    </ClInclude>
+    <ClInclude Include="..\ext\leptonica\src\alltypes.h">
+      <Filter>ext\leptonica\src</Filter>
+    </ClInclude>
+    <ClInclude Include="..\ext\leptonica\src\array.h">
+      <Filter>ext\leptonica\src</Filter>
+    </ClInclude>
+    <ClInclude Include="..\ext\leptonica\src\array_internal.h">
+      <Filter>ext\leptonica\src</Filter>
+    </ClInclude>
+    <ClInclude Include="..\ext\leptonica\src\arrayaccess.h">
+      <Filter>ext\leptonica\src</Filter>
+    </ClInclude>
+    <ClInclude Include="..\ext\leptonica\src\bbuffer.h">
+      <Filter>ext\leptonica\src</Filter>
+    </ClInclude>
+    <ClInclude Include="..\ext\leptonica\src\bilateral.h">
+      <Filter>ext\leptonica\src</Filter>
+    </ClInclude>
+    <ClInclude Include="..\ext\leptonica\src\bmf.h">
+      <Filter>ext\leptonica\src</Filter>
+    </ClInclude>
+    <ClInclude Include="..\ext\leptonica\src\bmfdata.h">
+      <Filter>ext\leptonica\src</Filter>
+    </ClInclude>
+    <ClInclude Include="..\ext\leptonica\src\bmp.h">
+      <Filter>ext\leptonica\src</Filter>
+    </ClInclude>
+    <ClInclude Include="..\ext\leptonica\src\ccbord.h">
+      <Filter>ext\leptonica\src</Filter>
+    </ClInclude>
+    <ClInclude Include="..\ext\leptonica\src\ccbord_internal.h">
+      <Filter>ext\leptonica\src</Filter>
+    </ClInclude>
+    <ClInclude Include="..\ext\leptonica\src\colorfill.h">
+      <Filter>ext\leptonica\src</Filter>
+    </ClInclude>
+    <ClInclude Include="..\ext\leptonica\src\dewarp.h">
+      <Filter>ext\leptonica\src</Filter>
+    </ClInclude>
+    <ClInclude Include="..\ext\leptonica\src\environ.h">
+      <Filter>ext\leptonica\src</Filter>
+    </ClInclude>
+    <ClInclude Include="..\ext\leptonica\src\gplot.h">
+      <Filter>ext\leptonica\src</Filter>
+    </ClInclude>
+    <ClInclude Include="..\ext\leptonica\src\hashmap.h">
+      <Filter>ext\leptonica\src</Filter>
+    </ClInclude>
+    <ClInclude Include="..\ext\leptonica\src\heap.h">
+      <Filter>ext\leptonica\src</Filter>
+    </ClInclude>
+    <ClInclude Include="..\ext\leptonica\src\imageio.h">
+      <Filter>ext\leptonica\src</Filter>
+    </ClInclude>
+    <ClInclude Include="..\ext\leptonica\src\jbclass.h">
+      <Filter>ext\leptonica\src</Filter>
+    </ClInclude>
+    <ClInclude Include="..\ext\leptonica\src\leptwin.h">
+      <Filter>ext\leptonica\src</Filter>
+    </ClInclude>
+    <ClInclude Include="..\ext\leptonica\src\list.h">
+      <Filter>ext\leptonica\src</Filter>
+    </ClInclude>
+    <ClInclude Include="..\ext\leptonica\src\morph.h">
+      <Filter>ext\leptonica\src</Filter>
+    </ClInclude>
+    <ClInclude Include="..\ext\leptonica\src\pix.h">
+      <Filter>ext\leptonica\src</Filter>
+    </ClInclude>
+    <ClInclude Include="..\ext\leptonica\src\pix_internal.h">
+      <Filter>ext\leptonica\src</Filter>
+    </ClInclude>
+    <ClInclude Include="..\ext\leptonica\src\ptra.h">
+      <Filter>ext\leptonica\src</Filter>
+    </ClInclude>
+    <ClInclude Include="..\ext\leptonica\src\queue.h">
+      <Filter>ext\leptonica\src</Filter>
+    </ClInclude>
+    <ClInclude Include="..\ext\leptonica\src\rbtree.h">
+      <Filter>ext\leptonica\src</Filter>
+    </ClInclude>
+    <ClInclude Include="..\ext\leptonica\src\readbarcode.h">
+      <Filter>ext\leptonica\src</Filter>
+    </ClInclude>
+    <ClInclude Include="..\ext\leptonica\src\recog.h">
+      <Filter>ext\leptonica\src</Filter>
+    </ClInclude>
+    <ClInclude Include="..\ext\leptonica\src\regutils.h">
+      <Filter>ext\leptonica\src</Filter>
+    </ClInclude>
+    <ClInclude Include="..\ext\leptonica\src\stack.h">
+      <Filter>ext\leptonica\src</Filter>
+    </ClInclude>
+    <ClInclude Include="..\ext\leptonica\src\stringcode.h">
+      <Filter>ext\leptonica\src</Filter>
+    </ClInclude>
+    <ClInclude Include="..\ext\leptonica\src\sudoku.h">
+      <Filter>ext\leptonica\src</Filter>
+    </ClInclude>
+    <ClInclude Include="..\ext\leptonica\src\watershed.h">
+      <Filter>ext\leptonica\src</Filter>
+    </ClInclude>
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="..\ext\leptonica\src\adaptmap.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\affine.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\affinecompose.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\arrayaccess.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\baseline.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\bbuffer.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\bilateral.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\bilinear.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\binarize.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\binexpand.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\binreduce.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\blend.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\bmf.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\bmpio.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\bmpiostub.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\bootnumgen1.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\bootnumgen2.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\bootnumgen3.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\bootnumgen4.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\boxbasic.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\boxfunc1.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\boxfunc2.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\boxfunc3.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\boxfunc4.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\boxfunc5.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\bytearray.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\ccbord.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\classapp.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\colorcontent.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\coloring.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\colormap.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\colormorph.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\colorquant1.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\colorquant2.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\colorseg.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\colorspace.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\compare.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\conncomp.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\convertfiles.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\convolve.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\correlscore.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\dewarp1.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\dewarp2.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\dewarp3.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\dewarp4.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\dnabasic.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\dnafunc1.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\dnahash.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\dwacomb.2.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\dwacomblow.2.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\edge.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\encoding.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\enhance.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\fhmtauto.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\fhmtgenlow.1.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\flipdetect.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\fmorphauto.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\fmorphgen.1.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\fmorphgenlow.1.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\fpix1.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\fpix2.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\gifiostub.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\gplot.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\graphics.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\graymorph.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\grayquant.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\hashmap.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\heap.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\jbclass.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\jp2kheader.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\jp2kheaderstub.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\jp2kiostub.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\jpegiostub.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\kernel.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\libversions.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\list.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\map.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\morph.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\morphapp.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\morphdwa.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\morphseq.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\numabasic.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\numafunc1.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\numafunc2.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\pageseg.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\paintcmap.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\partify.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\partition.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\pdfio1.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\pdfio1stub.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\pdfio2.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\pdfio2stub.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\pix1.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\pix2.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\pix3.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\pix4.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\pix5.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\pixabasic.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\pixacc.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\pixafunc1.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\pixafunc2.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\pixalloc.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\pixarith.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\pixcomp.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\pixconv.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\pixlabel.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\pixtiling.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\pngiostub.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\pnmio.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\pnmiostub.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\projective.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\psio1.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\psio1stub.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\psio2.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\psio2stub.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\ptabasic.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\ptafunc1.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\ptafunc2.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\ptra.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\quadtree.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\queue.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\rank.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\rbtree.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\readfile.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\regutils.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\rop.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\roplow.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\rotate.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\rotateam.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\rotateorth.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\rotateshear.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\runlength.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\sarray1.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\sarray2.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\scale1.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\scale2.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\seedfill.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\sel1.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\sel2.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\selgen.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\shear.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\skew.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\spixio.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\stack.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\stringcode.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\strokes.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\textops.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\tiffiostub.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\utils1.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\utils2.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\warper.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\webpiostub.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\writefile.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\zlibmem.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\leptonica\src\zlibmemstub.c">
+      <Filter>ext\leptonica\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ext\mupdf\source\fitz\leptonica-wrap.c">
+      <Filter>ext\mupdf\source\fitz</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\mupdf\ocr-orientation.c">
+      <Filter>src\mupdf</Filter>
+    </ClCompile>
+  </ItemGroup>
+</Project>

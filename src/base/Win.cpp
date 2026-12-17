@@ -1,0 +1,3457 @@
+/* Copyright 2022 the SumatraPDF project authors (see AUTHORS file).
+   License: Simplified BSD (see COPYING.BSD) */
+
+#include "base/Base.h"
+
+#if OS_WIN
+#include "gui/Dpi.h"
+#include "base/File.h"
+#include "base/WinDynCalls.h"
+#include "base/AutoWin.h"
+
+#include <aclapi.h>
+#include <float.h> // for _clearfp / _controlfp_s in MaskFpExceptions
+#include <mlang.h>
+#include "base/Pixmap.h"
+#include "base/Win.h"
+#include "base/Launch.h"
+
+//--- subclass ids
+
+static AtomicInt gSubclassId = 0;
+
+UINT_PTR NextSubclassId() {
+    int res = AtomicIntInc(&gSubclassId);
+    return (UINT_PTR)res;
+}
+
+//--- HWND: geometry
+
+Rect HwndClientRect(HWND hwnd) {
+    RECT rc{};
+    ::GetClientRect(hwnd, &rc);
+    return {rc};
+}
+
+Rect HwndWindowRect(HWND hwnd) {
+    RECT rc{};
+    GetWindowRect(hwnd, &rc);
+    return {rc};
+}
+
+void HwndInvalidateRect(HWND hwnd, Rect rect, bool erase) {
+    if (rect.IsEmpty()) {
+        return;
+    }
+    RECT r = ToRECT(rect);
+    InvalidateRect(hwnd, &r, toBOOL(erase));
+}
+
+void HwndInvalidate(HWND hwnd, bool erase) {
+    InvalidateRect(hwnd, nullptr, toBOOL(erase));
+}
+
+void HwndMoveWindow(HWND hwnd, Rect* r) {
+    MoveWindow(hwnd, r->x, r->y, r->dx, r->dy, TRUE);
+}
+
+void HwndCenterDialog(HWND hDlg, HWND hParent) {
+    if (!hParent) {
+        hParent = GetParent(hDlg);
+    }
+
+    Rect rcDialog = HwndWindowRect(hDlg);
+    rcDialog.Offset(-rcDialog.x, -rcDialog.y);
+    Rect rcOwner = HwndWindowRect(hParent ? hParent : GetDesktopWindow());
+    Rect rcRect = rcOwner;
+    rcRect.Offset(-rcRect.x, -rcRect.y);
+
+    // center dialog on its parent window
+    rcDialog.Offset(rcOwner.x + ((rcRect.x - rcDialog.x + rcRect.dx - rcDialog.dx) / 2),
+                    rcOwner.y + ((rcRect.y - rcDialog.y + rcRect.dy - rcDialog.dy) / 2));
+    // ensure that the dialog is fully visible on one monitor
+    rcDialog = ShiftRectToWorkArea(rcDialog, hParent, true);
+
+    SetWindowPos(hDlg, nullptr, rcDialog.x, rcDialog.y, 0, 0, SWP_NOZORDER | SWP_NOSIZE);
+}
+
+// change size of the window to have a given client size
+void HwndResizeClientSize(HWND hwnd, int dx, int dy) {
+    Size client = HwndClientRect(hwnd).Size();
+    if (client.dx == dx && client.dy == dy) {
+        return;
+    }
+    Rect rc = HwndWindowRect(hwnd);
+    int x = rc.x;
+    int y = rc.y;
+    DWORD style = GetWindowStyle(hwnd);
+    DWORD exStyle = GetWindowExStyle(hwnd);
+    RECT r = {x, y, x + dx, y + dy};
+    BOOL ok = AdjustWindowRectEx(&r, style, false, exStyle);
+    ReportIf(!ok);
+    int dx2 = RectDx(r);
+    int dy2 = RectDy(r);
+    ok = SetWindowPos(hwnd, nullptr, 0, 0, dx2, dy2, SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOREPOSITION);
+    ReportIf(!ok);
+}
+
+void HwndPositionInCenterOf(HWND hwnd, HWND hwndRelative) {
+    Rect rRelative = HwndWindowRect(hwndRelative);
+    Rect r = HwndWindowRect(hwnd);
+    int x = rRelative.x + (rRelative.dx / 2) - (r.dx / 2);
+    int y = rRelative.y + (rRelative.dy / 2) - (r.dy / 2);
+
+    Rect r2 = {x, y, r.dx, r.dy};
+    r = ShiftRectToWorkArea(r2, hwndRelative, true);
+    SetWindowPos(hwnd, nullptr, r.x, r.y, 0, 0, SWP_NOZORDER | SWP_NOSIZE);
+}
+
+//--- HWND: screen / work area / placement
+
+// fills ncm with non-client metrics (incl. font sizes) scaled for the given
+// dpi, so UI fonts can be sized for the monitor a window is on and not just
+// the system dpi. Uses SystemParametersInfoForDpi() (Win 10 1607+) when
+// available, otherwise scales the system-dpi metrics manually.
+bool GetNonClientMetricsForDpi(int dpi, NONCLIENTMETRICS* ncm) {
+    ncm->cbSize = sizeof(*ncm);
+    if (DynSystemParametersInfoForDpi &&
+        DynSystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, sizeof(*ncm), ncm, 0, (UINT)dpi)) {
+        return true;
+    }
+    if (!SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(*ncm), ncm, 0)) {
+        return false;
+    }
+    int sysDpi = DpiGetForHwnd(nullptr);
+    if (sysDpi <= 0 || sysDpi == dpi) {
+        return true;
+    }
+    auto scaleLf = [sysDpi, dpi](LOGFONTW& lf) {
+        int h = (int)std::abs(lf.lfHeight);
+        lf.lfHeight = -MulDiv(h, dpi, sysDpi);
+    };
+    scaleLf(ncm->lfMessageFont);
+    scaleLf(ncm->lfMenuFont);
+    scaleLf(ncm->lfStatusFont);
+    scaleLf(ncm->lfCaptionFont);
+    scaleLf(ncm->lfSmCaptionFont);
+    return true;
+}
+
+Rect ShiftRectToWorkArea(Rect rect, HWND hwnd, bool bFully) {
+    Rect monitor = GetWorkAreaRect(rect, hwnd);
+
+    if (rect.y + rect.dy <= monitor.y || bFully && rect.y < monitor.y) {
+        /* Rectangle is too far above work area */
+        rect.Offset(0, monitor.y - rect.y);
+    } else if (rect.y >= monitor.y + monitor.dy || bFully && rect.y + rect.dy > monitor.y + monitor.dy) {
+        /* Rectangle is too far below */
+        rect.Offset(0, monitor.y - rect.y + monitor.dy - rect.dy);
+    }
+
+    if (rect.x + rect.dx <= monitor.x || bFully && rect.x < monitor.x) {
+        /* Too far left */
+        rect.Offset(monitor.x - rect.x, 0);
+    } else if (rect.x >= monitor.x + monitor.dx || bFully && rect.x + rect.dx > monitor.x + monitor.dx) {
+        /* Too far right */
+        rect.Offset(monitor.x - rect.x + monitor.dx - rect.dx, 0);
+    }
+
+    return rect;
+}
+
+// Limits size to max available work area (screen size - taskbar)
+Size HwndLimitSizeToScreen(HWND hwnd, Size size) {
+    HMONITOR hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi{};
+    mi.cbSize = sizeof mi;
+    BOOL ok = GetMonitorInfo(hmon, &mi);
+    if (!ok) {
+        SystemParametersInfo(SPI_GETWORKAREA, 0, &mi.rcWork, 0);
+    }
+    int dx = RectDx(mi.rcWork);
+    size.dx = std::min(size.dx, dx);
+    int dy = RectDy(mi.rcWork);
+    size.dy = std::min(size.dy, dy);
+    return size;
+}
+
+// If the window is off-screen (e.g. a monitor was disconnected),
+// move it to the nearest visible monitor's work area.
+void HwndEnsureOnScreen(HWND hwnd) {
+    if (!hwnd) {
+        return;
+    }
+    Rect rect = HwndWindowRect(hwnd);
+    if (rect.IsEmpty()) {
+        return;
+    }
+    Rect shifted = ShiftRectToWorkArea(rect, nullptr, false);
+    if (IsZoomed(hwnd)) {
+        // for maximized windows, check if the window's non-maximized position
+        // would be on a visible monitor; if not, move to primary and re-maximize
+        WINDOWPLACEMENT wp{};
+        wp.length = sizeof(wp);
+        if (GetWindowPlacement(hwnd, &wp)) {
+            Rect normal = ToRect(wp.rcNormalPosition);
+            Rect normalShifted = ShiftRectToWorkArea(normal);
+            if (normal != normalShifted) {
+                wp.rcNormalPosition = ToRECT(normalShifted);
+                SetWindowPlacement(hwnd, &wp);
+            }
+        }
+        return;
+    }
+    if (rect == shifted) {
+        return;
+    }
+    HwndMoveWindow(hwnd, &shifted);
+}
+
+// returns available area of the screen i.e. screen minus taskbar area
+Rect GetWorkAreaRect(Rect rect, HWND hwnd) {
+    HMONITOR hmon;
+    if (hwnd) {
+        hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY);
+    } else {
+        RECT tmpRect = ToRECT(rect);
+        hmon = MonitorFromRect(&tmpRect, MONITOR_DEFAULTTONEAREST);
+    }
+    MONITORINFO mi{};
+    mi.cbSize = sizeof mi;
+    BOOL ok = GetMonitorInfo(hmon, &mi);
+    if (!ok) {
+        SystemParametersInfo(SPI_GETWORKAREA, 0, &mi.rcWork, 0);
+    }
+    return ToRect(mi.rcWork);
+}
+
+// returns the dimensions the given window has to have in order to be a fullscreen window
+Rect HwndGetFullscreenRect(HWND hwnd) {
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    if (GetMonitorInfo(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mi)) {
+        return ToRect(mi.rcMonitor);
+    }
+    // fall back to the primary monitor
+    return {0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
+}
+
+static BOOL CALLBACK GetMonitorRectProc(HMONITOR /*hMonitor*/, HDC /*hdc*/, LPRECT rcMonitor, LPARAM data) {
+    Rect* rcAll = (Rect*)data;
+    *rcAll = rcAll->Union(ToRect(*rcMonitor));
+    return TRUE;
+}
+
+// returns the smallest rectangle that covers the entire virtual screen (all monitors)
+Rect GetVirtualScreenRect() {
+    Rect result(0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
+    EnumDisplayMonitors(nullptr, nullptr, GetMonitorRectProc, (LPARAM)&result);
+    return result;
+}
+
+//--- HWND: coordinates
+
+Rect HwndMapRectToWindow(Rect rect, HWND hwndFrom, HWND hwndTo) {
+    RECT rc = ToRECT(rect);
+    ::MapWindowPoints(hwndFrom, hwndTo, (LPPOINT)&rc, 2);
+    return ToRect(rc);
+}
+
+// map client coords where x=0 is the physical left edge (even on WS_EX_LAYOUTRTL windows)
+Rect HwndMapLtrClientRectToScreen(HWND hwnd, Rect r) {
+    if (HwndIsRtl(hwnd)) {
+        int w = HwndClientRect(hwnd).dx;
+        r.x = w - r.x - r.dx;
+    }
+    return HwndMapRectToWindow(r, hwnd, nullptr);
+}
+
+// for SetWindowPos on a WS_EX_LAYOUTRTL parent: child x as offset from physical left
+int HwndMapChildXForRtlParent(HWND parent, int ltrX, int childDx) {
+    if (!HwndIsRtl(parent)) {
+        return ltrX;
+    }
+    return HwndClientRect(parent).dx - ltrX - childDx;
+}
+
+Rect ChildPosWithinParent(HWND hwnd) {
+    Point pt = HwndClientToScreen(GetParent(hwnd), Point());
+    Rect rc = HwndWindowRect(hwnd);
+    rc.Offset(-pt.x, -pt.y);
+    return rc;
+}
+
+Point HwndMapWindowPoint(HWND hwndFrom, HWND hwndTo, Point p) {
+    POINT pt = ToPOINT(p);
+    ::MapWindowPoints(hwndFrom, hwndTo, &pt, 1);
+    return {pt.x, pt.y};
+}
+
+Point HwndClientToScreen(HWND hwnd, Point p) {
+    POINT pt = ToPOINT(p);
+    ClientToScreen(hwnd, &pt);
+    return {pt.x, pt.y};
+}
+
+Point HwndScreenToClient(HWND hwnd, Point p) {
+    POINT pt = ToPOINT(p);
+    ScreenToClient(hwnd, &pt);
+    return {pt.x, pt.y};
+}
+
+HWND HwndWindowFromPoint(Point p) {
+    return WindowFromPoint(ToPOINT(p));
+}
+
+//--- HWND: focus / visibility / Z-order
+
+HWND HwndSetFocus(HWND hwnd) {
+    return SetFocus(hwnd);
+}
+
+// GetFocus() is null when this thread is not the foreground thread;
+// GUITHREADINFO still reports the window that would have focus.
+HWND HwndThreadFocus() {
+    HWND h = ::GetFocus();
+    if (h) {
+        return h;
+    }
+    GUITHREADINFO gti{};
+    gti.cbSize = sizeof(gti);
+    if (GetGUIThreadInfo(GetCurrentThreadId(), &gti)) {
+        return gti.hwndFocus;
+    }
+    return nullptr;
+}
+
+// True while a menu (popup, menu bar or system menu) runs its nested message
+// loop on this thread. Work dispatched from that loop runs underneath whatever
+// the menu's caller has on its stack, so anything that frees state must wait.
+bool IsThreadInMenuMode() {
+    GUITHREADINFO gti{};
+    gti.cbSize = sizeof(gti);
+    if (!GetGUIThreadInfo(GetCurrentThreadId(), &gti)) {
+        return false;
+    }
+    return (gti.flags & (GUI_INMENUMODE | GUI_POPUPMENUMODE | GUI_SYSTEMMENUMODE)) != 0;
+}
+
+// SetFocus() does not move this thread's focused window when the thread is not
+// foreground. Attach to the foreground thread so Tab can leave a child HWND
+// for a virtual control (posted-key tests, a dialog that is not active).
+bool HwndSetFocusForce(HWND hwnd) {
+    if (!hwnd) {
+        return false;
+    }
+    if (HwndThreadFocus() == hwnd) {
+        return true;
+    }
+    ::SetFocus(hwnd);
+    if (HwndThreadFocus() == hwnd) {
+        return true;
+    }
+    HWND hwndFg = GetForegroundWindow();
+    DWORD fgTid = hwndFg ? GetWindowThreadProcessId(hwndFg, nullptr) : 0;
+    DWORD ourTid = GetCurrentThreadId();
+    if (!fgTid || fgTid == ourTid) {
+        return false;
+    }
+    if (!AttachThreadInput(ourTid, fgTid, TRUE)) {
+        return false;
+    }
+    ::SetFocus(hwnd);
+    AttachThreadInput(ourTid, fgTid, FALSE);
+    return HwndThreadFocus() == hwnd;
+}
+
+bool HwndIsFocused(HWND hwnd) {
+    return GetFocus() == hwnd;
+}
+
+// TabTip / osk / TextInputHost. A Contents or in-place edit that closes on
+// WM_KILLFOCUS would vanish when the tablet keyboard takes focus.
+bool HwndIsOnScreenKeyboard(HWND hwnd) {
+    if (!hwnd) {
+        return false;
+    }
+    WCHAR clsW[64]{};
+    GetClassNameW(hwnd, clsW, dimof(clsW));
+    TempStr cls = ToUtf8Temp(clsW);
+    if (str::StartsWithI(cls, StrL("IPTip")) || str::EqI(cls, StrL("OSKMainClass"))) {
+        return true;
+    }
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hwnd, &pid);
+    if (pid == 0) {
+        return false;
+    }
+    AutoCloseHandle hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!hProc.IsValid()) {
+        return false;
+    }
+    WCHAR pathW[MAX_PATH]{};
+    DWORD pathLen = MAX_PATH;
+    if (!QueryFullProcessImageNameW(hProc, 0, pathW, &pathLen)) {
+        return false;
+    }
+    TempStr name = path::GetBaseNameTemp(ToUtf8Temp(pathW));
+    static SeqStrings kOskExes = "TabTip.exe\0osk.exe\0TextInputHost.exe\0";
+    return SeqStrIndexIS(kOskExes, name) >= 0;
+}
+
+void HwndToForeground(HWND hwnd) {
+    if (IsIconic(hwnd)) {
+        ShowWindow(hwnd, SW_RESTORE);
+    }
+    SetForegroundWindow(hwnd);
+}
+
+bool HwndIsVisible(HWND hwnd) {
+    return ::IsWindowVisible(hwnd);
+}
+
+void HwndSetVisible(HWND hwnd, bool visible) {
+    if (HwndIsVisible(hwnd) == visible) {
+        return;
+    }
+    ShowWindow(hwnd, visible ? SW_SHOW : SW_HIDE);
+}
+
+//--- HWND: styles / RTL / chrome
+
+Point& UnmirrorRtl(HWND hwnd, Point& p) {
+    if (!HwndIsRtl(hwnd)) return p;
+    p.x = HwndClientRect(hwnd).dx - 1 - p.x;
+    return p;
+}
+
+static void HwndSetWindowStyle(HWND hwnd, DWORD flags, bool enable, int type) {
+    DWORD style = GetWindowLongW(hwnd, type);
+    DWORD newStyle;
+    if (enable) {
+        newStyle = style | flags;
+    } else {
+        newStyle = style & ~flags;
+    }
+    if (newStyle != style) {
+        SetWindowLongW(hwnd, type, (LONG)newStyle);
+    }
+}
+
+bool HwndIsWindowStyleSet(HWND hwnd, DWORD flags) {
+    DWORD style = GetWindowLongW(hwnd, GWL_STYLE);
+    return bit::IsMaskSet<DWORD>(style, flags);
+}
+
+bool HwndIsRtl(HWND hwnd) {
+    DWORD style = GetWindowLongW(hwnd, GWL_EXSTYLE);
+    return bit::IsMaskSet<DWORD>(style, WS_EX_LAYOUTRTL);
+}
+
+static void HwndSetWindowExStyle(HWND hwnd, DWORD flags, bool enable) {
+    HwndSetWindowStyle(hwnd, flags, enable, GWL_EXSTYLE);
+}
+
+void HwndSetRtl(HWND hwnd, bool isRtl) {
+    HwndSetWindowExStyle(hwnd, WS_EX_LAYOUTRTL | WS_EX_NOINHERITLAYOUT, isRtl);
+}
+
+void HwndSetWindowStyle(HWND hwnd, DWORD flags, bool enable) {
+    HwndSetWindowStyle(hwnd, flags, enable, GWL_STYLE);
+}
+
+//--- HWND: text / font / icon / paint
+
+int HwndGetTextLen(HWND hwnd) {
+    return (int)SendMessageW(hwnd, WM_GETTEXTLENGTH, 0, 0);
+}
+
+// return text of window or edit control, nullptr in case of an error
+TempWStr HwndGetTextWTemp(HWND hwnd) {
+    int cch = HwndGetTextLen(hwnd);
+    WCHAR* buf = AllocArrayTemp<WCHAR>(cch + 2); // +2 for extra room
+    if (!buf) {
+        return {};
+    }
+    LRESULT copied = SendMessageW(hwnd, WM_GETTEXT, cch + 1, (LPARAM)buf);
+    return WStr(buf, (int)copied);
+}
+
+// return text of window or edit control, nullptr in case of an error
+TempStr HwndGetTextTemp(HWND hwnd) {
+    return ToUtf8Temp(HwndGetTextWTemp(hwnd));
+}
+
+void HwndSetText(HWND hwnd, Str sv) {
+    // can be called before a window is created
+    if (!hwnd) {
+        return;
+    }
+    if (len(sv) == 0) {
+        sv = Str();
+    }
+    // WM_SETTEXT unconditionally invalidates and repaints the control (and, for
+    // edit controls, fires EN_CHANGE and resets the caret/selection). Skip it
+    // when the text is unchanged so callers don't cause needless repaints /
+    // flicker (e.g. the toolbar page box on Back when the page doesn't change).
+    // Every caller is fine with this: those that need a re-search/notification on
+    // unchanged text trigger it explicitly, not via the EN_CHANGE side effect.
+    TempStr current = HwndGetTextTemp(hwnd);
+    if (str::Eq(current, sv)) {
+        return;
+    }
+    WCHAR* ws = CWStrTemp(sv);
+    SendMessageW(hwnd, WM_SETTEXT, 0, (LPARAM)ws);
+}
+
+void HwndSetDlgItemText(HWND hDlg, int itemID, Str s) {
+    WCHAR* ws = CWStrTemp(s);
+    SetDlgItemTextW(hDlg, itemID, ws);
+}
+
+// https://docs.microsoft.com/en-us/windows/win32/winmsg/wm-seticon
+HICON HwndSetIcon(HWND hwnd, HICON icon) {
+    if (!hwnd || !icon) {
+        return nullptr;
+    }
+    HICON res = (HICON)SendMessageW(hwnd, WM_SETICON, ICON_BIG, (LPARAM)icon);
+    return res;
+}
+
+// schedule WM_PAINT at window's leasure
+void HwndScheduleRepaint(HWND hwnd) {
+    if (!hwnd || !::IsWindow(hwnd)) {
+        return;
+    }
+    HwndInvalidate(hwnd);
+}
+
+// do WM_PAINT immediately
+void HwndRepaintNow(HWND hwnd) {
+    if (!hwnd || !::IsWindow(hwnd)) {
+        return;
+    }
+    if (!IsWindowVisible(hwnd)) {
+        return;
+    }
+    HwndInvalidate(hwnd);
+    // send WM_PAINT right away (normally would wait for empty msg queue)
+    UpdateWindow(hwnd);
+}
+
+void HwndSetFont(HWND hwnd, HFONT font) {
+    if (!hwnd || !font) {
+        return;
+    }
+    SetWindowFont(hwnd, font, TRUE);
+}
+
+static BOOL CALLBACK SetFontChildProc(HWND hwnd, LPARAM lp) {
+    SetWindowFont(hwnd, (HFONT)lp, TRUE);
+    return TRUE;
+}
+
+// Set the font on hwnd and every descendant. Handy after a DPI change, when the
+// whole dialog has to move to a font scaled for the new DPI.
+void HwndSetFontForWindowAndItsChildren(HWND hwnd, HFONT font) {
+    if (!hwnd || !font) {
+        return;
+    }
+    SetWindowFont(hwnd, font, TRUE);
+    EnumChildWindows(hwnd, SetFontChildProc, (LPARAM)font);
+}
+
+void HwndSetTreeFontForDpi(HWND hwndTree, HFONT font, int dpi) {
+    if (!hwndTree || !font) {
+        return;
+    }
+    if (dpi <= 0) {
+        dpi = RoundUp(DpiGetForHwnd(hwndTree), 4);
+    }
+    HwndSetFont(hwndTree, font);
+    HDC dc = GetDC(hwndTree);
+    if (!dc) {
+        return;
+    }
+    {
+        AutoRestoreFont selectFont(dc, font);
+        TEXTMETRICW tm{};
+        if (GetTextMetricsW(dc, &tm)) {
+            int itemH = tm.tmHeight + tm.tmExternalLeading + MulDiv(4, dpi, 96);
+            SendMessageW(hwndTree, TVM_SETITEMHEIGHT, (WPARAM)itemH, 0);
+        }
+    }
+    ReleaseDC(hwndTree, dc);
+}
+
+//--- HWND: identity / parent / lifecycle / messages
+
+HWND HwndGetParent(HWND hwnd) {
+    return ::GetParent(hwnd);
+}
+
+TempStr HwndGetClassName(HWND hwnd) {
+    WCHAR buf[512] = {};
+    int n = GetClassNameW(hwnd, buf, dimof(buf));
+    ReportIf(n == 0);
+    return ToUtf8Temp(buf);
+}
+
+void HwndSendCommand(HWND hwnd, int cmdId, LPARAM lp) {
+    SendMessageW(hwnd, WM_COMMAND, (WPARAM)cmdId, lp);
+}
+
+void HwndPostCommand(HWND hwnd, int cmdId, LPARAM lp) {
+    PostMessageW(hwnd, WM_COMMAND, (WPARAM)cmdId, lp);
+}
+
+void HwndDestroyWindowSafe(HWND* hwndPtr) {
+    auto* hwnd = *hwndPtr;
+    *hwndPtr = nullptr;
+
+    if (!hwnd || !::IsWindow(hwnd)) {
+        return;
+    }
+    ::DestroyWindow(hwnd);
+}
+
+//--- edit control
+
+void EditSelectAll(HWND hwnd) {
+    Edit_SetSel(hwnd, 0, -1);
+}
+
+void EditSelectText(HWND hwnd, int start, int end) {
+    Edit_SetSel(hwnd, start, end);
+}
+
+void EditGetSelection(HWND hwnd, int& start, int& end) {
+    start = 0;
+    end = 0;
+    if (!hwnd) {
+        return;
+    }
+    DWORD s = 0;
+    DWORD e = 0;
+    SendMessageW(hwnd, EM_GETSEL, (WPARAM)&s, (LPARAM)&e);
+    start = (int)s;
+    end = (int)e;
+}
+
+void EditSetCursorPos(HWND hwnd, int pos) {
+    if (!hwnd) {
+        return;
+    }
+    EditSelectText(hwnd, pos, pos);
+}
+
+void EditSetCursorPosAtEnd(HWND hwnd) {
+    EditSetCursorPos(hwnd, EditGetTextLen(hwnd));
+}
+
+int EditGetTextLen(HWND hwnd) {
+    return hwnd ? HwndGetTextLen(hwnd) : 0;
+}
+
+void EditSetModified(HWND hwnd, bool on) {
+    if (!hwnd) {
+        return;
+    }
+    Edit_SetModify(hwnd, on);
+}
+
+bool EditIsModified(HWND hwnd) {
+    return hwnd && Edit_GetModify(hwnd);
+}
+
+void EditSetCueText(HWND hwnd, Str s) {
+    if (!hwnd) {
+        return;
+    }
+    Edit_SetCueBannerText(hwnd, CWStrTemp(s));
+}
+
+void EditSetMargins(HWND hwnd, int left, int right) {
+    if (!hwnd) {
+        return;
+    }
+    SendMessageW(hwnd, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(left, right));
+}
+
+void EditSetNumbersOnly(HWND hwnd, bool on) {
+    if (!hwnd) {
+        return;
+    }
+    HwndSetWindowStyle(hwnd, ES_NUMBER, on);
+}
+
+void EditSetPasswordVisible(HWND hwnd, bool show) {
+    if (!hwnd) {
+        return;
+    }
+    SendMessageW(hwnd, EM_SETPASSWORDCHAR, show ? 0 : (WPARAM)L'\x25CF', 0);
+    HwndInvalidate(hwnd, true);
+}
+
+// Ctrl+Backspace reaches an edit as WM_CHAR 0x7F, which it would insert as a box.
+// Call on WM_CHAR: for 0x7F, deletes the selection or the word before the caret.
+bool EditHandleCtrlBack(HWND hwnd, WPARAM ch) {
+    constexpr WPARAM kCtrlBackChar = 0x7F;
+    if (!hwnd || ch != kCtrlBackChar) {
+        return false;
+    }
+    int selStart = 0;
+    int selEnd = 0;
+    EditGetSelection(hwnd, selStart, selEnd);
+    if (selStart == selEnd) {
+        // "foo bar  |" => "foo |"
+        TempWStr text = HwndGetTextWTemp(hwnd);
+        selStart = std::min(selStart, len(text));
+        for (; selStart > 0 && wstr::IsWs(text.s[selStart - 1]); selStart--) {
+            ;
+        }
+        for (; selStart > 0 && !wstr::IsWs(text.s[selStart - 1]); selStart--) {
+            ;
+        }
+        EditSelectText(hwnd, selStart, selEnd);
+    }
+    SendMessageW(hwnd, WM_CLEAR, 0, 0);
+    return true;
+}
+
+//--- list box
+
+int LbAddString(HWND hwnd, WStr text) {
+    return (int)SendMessageW(hwnd, LB_ADDSTRING, 0, (LPARAM)CWStrTemp(text));
+}
+
+int LbAddString(HWND hwnd, Str text) {
+    TempWStr ws = ToWStrTemp(text);
+    return (int)SendMessageW(hwnd, LB_ADDSTRING, 0, (LPARAM)(ws.s ? ws.s : L""));
+}
+
+int LbGetCurrentSelection(HWND hwnd) {
+    return (int)SendMessageW(hwnd, LB_GETCURSEL, 0, 0);
+}
+
+bool LbSetCurrentSelection(HWND hwnd, int idx) {
+    LRESULT res = SendMessageW(hwnd, LB_SETCURSEL, (WPARAM)idx, 0);
+    return idx < 0 || res != LB_ERR;
+}
+
+TempWStr LbGetTextTemp(HWND hwnd, int idx) {
+    int len = (int)SendMessageW(hwnd, LB_GETTEXTLEN, (WPARAM)idx, 0);
+    if (len == LB_ERR) {
+        return {};
+    }
+    TempWStr text = AllocArrayTemp<WCHAR>(len + 1);
+    LRESULT res = SendMessageW(hwnd, LB_GETTEXT, (WPARAM)idx, (LPARAM)text.s);
+    if (res == LB_ERR) {
+        return {};
+    }
+    text.len = (int)res;
+    return text;
+}
+
+void LbSetItemHeight(HWND hwnd, int idx, int height) {
+    SendMessageW(hwnd, LB_SETITEMHEIGHT, (WPARAM)idx, (LPARAM)height);
+}
+
+//--- combo box
+
+// hwnd should be a Combo Box control
+
+void CbResetContent(HWND hwnd) {
+    SendMessageW(hwnd, CB_RESETCONTENT, 0, 0);
+}
+
+void CbAddString(HWND hwnd, Str s) {
+    WCHAR* ws = CWStrTemp(s);
+    SendMessageW(hwnd, CB_ADDSTRING, 0, (LPARAM)ws);
+}
+
+int CbGetItemsCount(HWND hwnd) {
+    if (!hwnd) {
+        return 0;
+    }
+    int n = (int)SendMessageW(hwnd, CB_GETCOUNT, 0, 0);
+    return n < 0 ? 0 : n;
+}
+
+// unlike CbResetContent() / CbAddString(), these leave an editable combo's
+// edit control untouched, so they can rebuild the list under a user who is
+// still typing
+void CbInsertString(HWND hwnd, int idx, Str s) {
+    WCHAR* ws = CWStrTemp(s);
+    SendMessageW(hwnd, CB_INSERTSTRING, (WPARAM)idx, (LPARAM)ws);
+}
+
+void CbDeleteString(HWND hwnd, int idx) {
+    SendMessageW(hwnd, CB_DELETESTRING, (WPARAM)idx, 0);
+}
+
+void CbSetCueBanner(HWND hwnd, Str s) {
+    if (!hwnd) {
+        return;
+    }
+    SendMessageW(hwnd, CB_SETCUEBANNER, 0, (LPARAM)CWStrTemp(s));
+}
+
+// how many items the drop-down list shows before it scrolls
+void CbSetMinVisible(HWND hwnd, int n) {
+    SendMessageW(hwnd, CB_SETMINVISIBLE, (WPARAM)n, 0);
+}
+
+// idx of -1 sets the height of the always-visible selection field
+void CbSetItemHeight(HWND hwnd, int idx, int dy) {
+    SendMessageW(hwnd, CB_SETITEMHEIGHT, (WPARAM)idx, (LPARAM)dy);
+}
+
+int CbGetTextLen(HWND hwnd) {
+    return hwnd ? HwndGetTextLen(hwnd) : 0;
+}
+
+// true while the drop-down list is showing
+bool CbIsDropped(HWND hwnd) {
+    return hwnd && SendMessageW(hwnd, CB_GETDROPPEDSTATE, 0, 0);
+}
+
+// which item of the drop-down list is selected. -1 means none, which is also
+// what a null hwnd reports
+int CbGetCurrentSelection(HWND hwnd) {
+    if (!hwnd) {
+        return -1;
+    }
+    return (int)SendMessageW(hwnd, CB_GETCURSEL, 0, 0);
+}
+
+// -1 : no selection
+void CbSetCurrentSelection(HWND hwnd, int selIdx) {
+    SendMessageW(hwnd, CB_SETCURSEL, (WPARAM)selIdx, 0);
+}
+
+// the edit control an editable combo keeps the text and keyboard focus in,
+// null for a CBS_DROPDOWNLIST combo (which has no edit)
+HWND CbEditHwnd(HWND hwnd) {
+    if (!hwnd) {
+        return nullptr;
+    }
+    COMBOBOXINFO info{};
+    info.cbSize = sizeof(info);
+    if (!GetComboBoxInfo(hwnd, &info)) {
+        return nullptr;
+    }
+    return info.hwndItem;
+}
+
+void CbEditSelectAll(HWND hwnd) {
+    CbEditSelectText(hwnd, 0, -1);
+}
+
+// The text selection within the edit, not the selected drop-down list item.
+// Goes to the edit control rather than through the combo's CB_SETEDITSEL /
+// CB_GETEDITSEL: those are packed into a LPARAM's two WORDs (so they can't say
+// anything past 65535) and the combo drops CB_SETEDITSEL while it is itself
+// setting the edit's text, which loses the caret.
+void CbEditSelectText(HWND hwnd, int start, int end) {
+    HWND edit = CbEditHwnd(hwnd);
+    if (!edit) {
+        return;
+    }
+    SendMessageW(edit, EM_SETSEL, (WPARAM)start, (LPARAM)end);
+}
+
+void CbEditGetSelection(HWND hwnd, int& start, int& end) {
+    start = 0;
+    end = 0;
+    HWND edit = CbEditHwnd(hwnd);
+    if (!edit) {
+        return;
+    }
+    DWORD s = 0, e = 0;
+    SendMessageW(edit, EM_GETSEL, (WPARAM)&s, (LPARAM)&e);
+    start = (int)s;
+    end = (int)e;
+}
+
+void CbEditSetModified(HWND hwnd, bool on) {
+    EditSetModified(CbEditHwnd(hwnd), on);
+}
+
+bool CbEditIsModified(HWND hwnd) {
+    return EditIsModified(CbEditHwnd(hwnd));
+}
+
+//--- toolbar
+
+void TbSetButtonStructSize(HWND hwnd, int size) {
+    SendMessageW(hwnd, TB_BUTTONSTRUCTSIZE, (WPARAM)size, 0);
+}
+
+void TbAddButtons(HWND hwnd, int count, const TBBUTTON* buttons) {
+    auto res = SendMessageW(hwnd, TB_ADDBUTTONS, count, (LPARAM)buttons);
+    ReportDebugIf(0 == res);
+}
+
+void TbAutoSize(HWND hwnd) {
+    SendMessageW(hwnd, TB_AUTOSIZE, 0, 0);
+}
+
+int TbGetButtonCount(HWND hwnd) {
+    return (int)SendMessageW(hwnd, TB_BUTTONCOUNT, 0, 0);
+}
+
+DWORD TbGetExtendedStyle(HWND hwnd) {
+    return (DWORD)SendMessageW(hwnd, TB_GETEXTENDEDSTYLE, 0, 0);
+}
+
+void TbSetExtendedStyle(HWND hwnd, DWORD style) {
+    SendMessageW(hwnd, TB_SETEXTENDEDSTYLE, 0, style);
+}
+
+Rect TbGetItemRect(HWND hwnd, int buttonIdx) {
+    if (!hwnd) {
+        return {};
+    }
+    RECT rc{};
+    auto res = SendMessageW(hwnd, TB_GETITEMRECT, buttonIdx, (LPARAM)&rc);
+    if (res == 0) {
+        logf("TbGetItemRect: hwnd=0x%p, buttonIdx: %d\n", hwnd, buttonIdx);
+        LogLastError();
+        ReportIf(res == 0);
+    }
+    return {rc};
+}
+
+//--- tree view
+
+void TreeViewExpandRecursively(HWND hTree, HTREEITEM hItem, uint flag, bool subtree) {
+    while (hItem) {
+        TreeView_Expand(hTree, hItem, flag);
+        HTREEITEM child = TreeView_GetChild(hTree, hItem);
+        if (child) {
+            TreeViewExpandRecursively(hTree, child, flag, false);
+        }
+        if (subtree) {
+            break;
+        }
+        hItem = TreeView_GetNextSibling(hTree, hItem);
+    }
+}
+
+//--- dialogs / message boxes
+
+int MsgBox(HWND hwnd, Str text, Str caption, UINT flags) {
+    WCHAR* textW = CWStrTemp(text);
+    WCHAR* captionW = CWStrTemp(caption);
+    return MessageBoxW(hwnd, textW, captionW, flags);
+}
+
+void MsgBoxWarning(HWND hwnd, Str msg, Str title) {
+    if (len(title) == 0) {
+        title = StrL("Warning");
+    }
+    MsgBox(hwnd, msg, title, MB_OK | MB_ICONEXCLAMATION);
+}
+
+//--- GDI: draw / measure
+
+void HdcDrawRect(HDC hdc, const Rect& rect) {
+    MoveToEx(hdc, rect.x, rect.y, nullptr);
+    LineTo(hdc, rect.x + rect.dx - 1, rect.y);
+    LineTo(hdc, rect.x + rect.dx - 1, rect.y + rect.dy - 1);
+    LineTo(hdc, rect.x, rect.y + rect.dy - 1);
+    LineTo(hdc, rect.x, rect.y);
+}
+
+void HdcFillRect(HDC hdc, const Rect& rect, HBRUSH br) {
+    RECT r = ToRECT(rect);
+    ::FillRect(hdc, &r, br);
+}
+
+void HdcFillRect(HDC hdc, const Rect& rect, Color col) {
+    AutoDeleteBrush br(CreateSolidBrush(col));
+    RECT r = ToRECT(rect);
+    ::FillRect(hdc, &r, br);
+}
+
+// returns previously focused window
+
+int HdcDrawText(HDC hdc, WStr s, const Rect& r, uint format, HFONT font) {
+    ReportIf(format & DT_CALCRECT);
+    if (len(s) == 0) {
+        return 0;
+    }
+    AutoRestoreFont f(hdc, font);
+    RECT r2 = ToRECT(r);
+    return DrawTextW(hdc, s.s, s.len, &r2, format);
+}
+
+int HdcDrawText(HDC hdc, Str s, const Rect& r, uint format, HFONT font) {
+    return HdcDrawText(hdc, ToWStrTemp(s), r, format, font);
+}
+
+int HdcDrawText(HDC hdc, Str s, const Point& pos, uint format, HFONT font) {
+    Rect r = {pos.x, pos.y, 0, 0};
+    return HdcDrawText(hdc, s, r, format, font);
+}
+
+int HdcDrawText(HDC hdc, WStr s, const Point& pos, uint format, HFONT font) {
+    Rect r = {pos.x, pos.y, 0, 0};
+    return HdcDrawText(hdc, s, r, format, font);
+}
+
+static Rect HdcMeasureWithDrawText(HDC hdc, WStr s, Rect r, uint format, HFONT font) {
+    if (len(s) == 0) {
+        return r;
+    }
+    AutoRestoreFont f(hdc, font);
+    RECT r2 = ToRECT(r);
+    DrawTextW(hdc, s.s, s.len, &r2, format | DT_CALCRECT);
+    return ToRect(r2);
+}
+
+static Rect HdcMeasureWithDrawText(HDC hdc, Str s, Rect r, uint format, HFONT font) {
+    return HdcMeasureWithDrawText(hdc, ToWStrTemp(s), r, format, font);
+}
+
+// uses the same logic as HdcDrawText
+// maxDx limits the width, used when measuring text wrapped with DT_WORDBREAK
+Size HdcMeasureText(HDC hdc, Str s, int maxDx, uint format, HFONT font) {
+    if (len(s) == 0) {
+        return {};
+    }
+    Rect bounds = {0, 0, maxDx, 4096};
+    Rect measured = HdcMeasureWithDrawText(hdc, s, bounds, format, font);
+    return {measured.dx, measured.dy};
+}
+
+void HdcDrawCenteredText(HDC hdc, Rect r, Str txt, bool isRTL) {
+    int prevMode = SetBkMode(hdc, TRANSPARENT);
+    uint format = DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX;
+    if (isRTL) {
+        format |= DT_RTLREADING;
+    }
+    HdcDrawText(hdc, txt, r, format);
+    if (prevMode != 0) {
+        SetBkMode(hdc, prevMode);
+    }
+}
+
+void HdcPaintCheckerboard(HDC hdc, int x, int y, int w, int h) {
+    constexpr int kCheckerSize = 8;
+    Color lightColor = kColWhite;
+    Color darkColor = MkRgb(204, 204, 204);
+    HBRUSH lightBrush = CreateSolidBrush(lightColor);
+    HBRUSH darkBrush = CreateSolidBrush(darkColor);
+
+    for (int cy = 0; cy < h; cy += kCheckerSize) {
+        for (int cx = 0; cx < w; cx += kCheckerSize) {
+            int cellW = std::min(kCheckerSize, w - cx);
+            int cellH = std::min(kCheckerSize, h - cy);
+            RECT rc = {x + cx, y + cy, x + cx + cellW, y + cy + cellH};
+            bool isDark = ((cx / kCheckerSize) + (cy / kCheckerSize)) % 2 != 0;
+            HdcFillRect(hdc, ToRect(rc), isDark ? darkBrush : lightBrush);
+        }
+    }
+
+    DeleteObject(lightBrush);
+    DeleteObject(darkBrush);
+}
+
+Size HdcGetTextExtentPoint32(HDC hdc, WStr str) {
+    SIZE size{};
+    GetTextExtentPoint32W(hdc, str.s, str.len, &size);
+    return {(int)size.cx, (int)size.cy};
+}
+
+Size HdcGetTextExtentPoint32(HDC hdc, Str str) {
+    return HdcGetTextExtentPoint32(hdc, ToWStrTemp(str));
+}
+
+//--- GDI: handles / bitmaps / pixmaps
+
+static bool DeleteObjectSafe(HGDIOBJ* h) {
+    if (!h || !*h) {
+        return false;
+    }
+    auto res = ::DeleteObject(*h);
+    *h = nullptr;
+    return tobool(res);
+}
+
+bool DeleteBrushSafe(HBRUSH* br) {
+    return DeleteObjectSafe((HGDIOBJ*)br);
+}
+
+// --- begin: merged from former src/common/win_util.cpp ---
+
+Size RenderedBitmap::GetSize() {
+    return size;
+}
+
+RenderedBitmap::RenderedBitmap(HBITMAP hbmp, Size size, HANDLE hMap) {
+    this->hbmp = hbmp;
+    this->hMap = hMap;
+    this->size = size;
+}
+
+RenderedBitmap::~RenderedBitmap() {
+    if (IsValidHandle(hbmp)) {
+        DeleteObject(hbmp);
+    }
+    if (IsValidHandle(hMap)) {
+        CloseHandle(hMap);
+    }
+}
+
+RenderedBitmap* RenderedBitmap::Clone() const {
+    HBITMAP hbmp2 = (HBITMAP)CopyImage(hbmp, IMAGE_BITMAP, size.dx, size.dy, 0);
+    return new RenderedBitmap(hbmp2, size);
+}
+
+bool RenderedBitmap::IsValid() {
+    return hbmp != nullptr;
+}
+
+// callers must not delete this (use Clone if you have to modify it)
+HBITMAP RenderedBitmap::GetBitmap() const {
+    return hbmp;
+}
+
+HBITMAP CreateMemoryBitmap(Size size, HANDLE* hDataMapping) {
+    BITMAPINFO bmi{};
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    if (size.dx <= 0 || size.dy <= 0 || (i64)size.dx * 4 * size.dy > INT_MAX) {
+        return nullptr;
+    }
+    bmi.bmiHeader.biWidth = size.dx;
+    bmi.bmiHeader.biHeight = -size.dy;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biCompression = BI_RGB;
+    // trading speed for memory (32 bits yields far better performance)
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biSizeImage = (DWORD)((i64)size.dx * 4 * size.dy);
+
+    void* data = nullptr;
+    bool createdMapping = false;
+    if (hDataMapping && !*hDataMapping) {
+        *hDataMapping =
+            CreateFileMapping(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, bmi.bmiHeader.biSizeImage, nullptr);
+        createdMapping = *hDataMapping != nullptr;
+    }
+    HBITMAP hbmp = CreateDIBSection(nullptr, &bmi, DIB_RGB_COLORS, &data, hDataMapping ? *hDataMapping : nullptr, 0);
+    if (!hbmp && createdMapping) {
+        CloseHandle(*hDataMapping);
+        *hDataMapping = nullptr;
+    }
+    return hbmp;
+}
+
+//--- double-buffer / deferred window positioning
+
+DoubleBuffer::DoubleBuffer(HWND hwnd, Rect rect) : hTarget(hwnd), hdcCanvas(::GetDC(hwnd)), rect(rect) {
+    if (rect.IsEmpty()) {
+        return;
+    }
+
+    // 32-bit DIB so Direct2D can BindDC this memory DC (a 24-bit DDB fails)
+    doubleBuffer = CreateMemoryBitmap({rect.dx, rect.dy});
+    if (!doubleBuffer) {
+        return;
+    }
+
+    hdcBuffer = CreateCompatibleDC(hdcCanvas);
+    if (!hdcBuffer) {
+        return;
+    }
+    // CreateCompatibleDC copies LAYOUT_RTL from an RTL hwnd's DC. The document
+    // canvas must stay LTR (issue #5326); a mirrored buffer would flip the
+    // page and keep it flipped after the hwnd is set back to LTR.
+    SetLayout(hdcBuffer, 0);
+
+    if (rect.x != 0 || rect.y != 0) {
+        SetGraphicsMode(hdcBuffer, GM_ADVANCED);
+        XFORM ctm = {1.0, 0, 0, 1.0, (float)-rect.x, (float)-rect.y};
+        SetWorldTransform(hdcBuffer, &ctm);
+    }
+    SelectObject(hdcBuffer, doubleBuffer);
+}
+
+DoubleBuffer::~DoubleBuffer() {
+    DeleteDC(hdcBuffer);
+    DeleteObject(doubleBuffer);
+    ReleaseDC(hTarget, hdcCanvas);
+}
+
+HDC DoubleBuffer::GetDC() const {
+    if (hdcBuffer != nullptr) {
+        return hdcBuffer;
+    }
+    return hdcCanvas;
+}
+
+void DoubleBuffer::Flush(HDC hdc) const {
+    ReportIf(hdc == hdcBuffer);
+    if (!hdcBuffer) {
+        return;
+    }
+    // BitBlt onto a LAYOUT_RTL DC mirrors the whole bitmap (glyphs included).
+    // The buffer is painted in LTR; copy it verbatim, same as VirtHost.
+    DWORD layout = GetLayout(hdc);
+    bool mirrored = layout != GDI_ERROR && (layout & LAYOUT_RTL);
+    if (mirrored) {
+        SetLayout(hdc, 0);
+    }
+    // the source is in the buffer's logical coordinates: with an offset rect
+    // its world transform maps (rect.x, rect.y) to the bitmap's origin
+    BitBlt(hdc, rect.x, rect.y, rect.dx, rect.dy, hdcBuffer, rect.x, rect.y, SRCCOPY);
+    if (mirrored) {
+        SetLayout(hdc, layout);
+    }
+}
+
+DeferWinPosHelper::DeferWinPosHelper() : hdwp(::BeginDeferWindowPos(32)) {}
+
+DeferWinPosHelper::~DeferWinPosHelper() {
+    End();
+}
+
+void DeferWinPosHelper::End() {
+    if (hdwp) {
+        ::EndDeferWindowPos(hdwp);
+        hdwp = nullptr;
+    }
+}
+
+void DeferWinPosHelper::MoveWindow(HWND hWnd, Rect r) {
+    uint flags = SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOZORDER;
+    hdwp = ::DeferWindowPos(hdwp, hWnd, nullptr, r.x, r.y, r.dx, r.dy, flags);
+}
+
+void DeferWinPosHelper::MoveWindowNoCopyBits(HWND hWnd, Rect r) {
+    uint flags = SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOZORDER | SWP_NOCOPYBITS;
+    hdwp = ::DeferWindowPos(hdwp, hWnd, nullptr, r.x, r.y, r.dx, r.dy, flags);
+}
+
+//--- clipboard
+
+static HWND gClipboardOwnerWnd = nullptr;
+
+static HWND GetClipboardOwnerWnd() {
+    if (gClipboardOwnerWnd && IsWindow(gClipboardOwnerWnd)) {
+        return gClipboardOwnerWnd;
+    }
+    static WCHAR className[] = L"SumatraPDFClipboardOwner";
+    static bool registered = false;
+    if (!registered) {
+        WNDCLASSEX wcex;
+        FillWndClassEx(wcex, className, DefWindowProcW);
+        RegisterClassExW(&wcex);
+        registered = true;
+    }
+    gClipboardOwnerWnd =
+        CreateWindowExW(0, className, L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, GetModuleHandle(nullptr), nullptr);
+    return gClipboardOwnerWnd;
+}
+
+// --- end: merged from former src/common/win_util.cpp ---
+
+// OpenClipboard fails when another process still holds it (Explorer, a just-
+// exited Set-Clipboard, rdpclip syncing a change). Retry rather than silently
+// dropping the copy.
+bool OpenClipboardForUpdate() {
+    constexpr int kTries = 100; // 2 secs
+    HWND owner = GetClipboardOwnerWnd();
+    if (!owner) {
+        return false;
+    }
+    for (int i = 0; i < kTries; i++) {
+        if (OpenClipboard(owner)) {
+            if (EmptyClipboard()) {
+                return true;
+            }
+            CloseClipboard();
+        }
+        Sleep(20);
+    }
+    return false;
+}
+
+void CloseClipboardAfterUpdate() {
+    CloseClipboard();
+}
+
+static bool CopyOrAppendTextToClipboard(WStr text, bool appendOnly) {
+    if (len(text) == 0) {
+        return false;
+    }
+
+    if (!appendOnly) {
+        if (!OpenClipboardForUpdate()) {
+            return false;
+        }
+    }
+
+    int n = text.len + 1;
+    HGLOBAL handle = GlobalAlloc(GMEM_MOVEABLE, n * sizeof(WCHAR));
+    if (!handle) {
+        if (!appendOnly) {
+            CloseClipboardAfterUpdate();
+        }
+        return false;
+    }
+
+    WCHAR* globalText = (WCHAR*)GlobalLock(handle);
+    if (!globalText) {
+        GlobalFree(handle);
+        if (!appendOnly) {
+            CloseClipboardAfterUpdate();
+        }
+        return false;
+    }
+    wstr::BufSet(WStr(globalText, n), text);
+    GlobalUnlock(handle);
+
+    if (!SetClipboardData(CF_UNICODETEXT, handle)) {
+        GlobalFree(handle);
+        if (!appendOnly) {
+            CloseClipboardAfterUpdate();
+        }
+        return false;
+    }
+    // SetClipboardData owns the handle now.
+
+    if (!appendOnly) {
+        CloseClipboardAfterUpdate();
+    }
+
+    return true;
+}
+
+bool CopyTextToClipboard(Str s) {
+    return CopyOrAppendTextToClipboard(ToWStrTemp(s), false);
+}
+
+bool AppendTextToClipboard(Str s) {
+    return CopyOrAppendTextToClipboard(ToWStrTemp(s), true);
+}
+
+static bool SetClipboardImage(HBITMAP hbmp) {
+    if (!hbmp) {
+        return false;
+    }
+    BITMAP bmpInfo;
+    if (!GetObject(hbmp, sizeof(BITMAP), &bmpInfo)) {
+        return false;
+    }
+    // Give the clipboard its own bitmap. SetClipboardData owns clipBmp on success.
+    HBITMAP clipBmp = (HBITMAP)CopyImage(hbmp, IMAGE_BITMAP, bmpInfo.bmWidth, bmpInfo.bmHeight, 0);
+    if (!clipBmp) {
+        return false;
+    }
+    if (!SetClipboardData(CF_BITMAP, clipBmp)) {
+        DeleteObject(clipBmp);
+        return false;
+    }
+    return true;
+}
+
+bool CopyImageToClipboard(HBITMAP hbmp, bool appendOnly) {
+    if (!appendOnly) {
+        if (!OpenClipboardForUpdate()) {
+            return false;
+        }
+    }
+
+    bool ok = SetClipboardImage(hbmp);
+
+    if (!appendOnly) {
+        CloseClipboardAfterUpdate();
+    }
+
+    return ok;
+}
+
+//--- menus
+
+void MenuSetChecked(HMENU m, int id, bool isChecked) {
+    ReportIf(id < 0);
+    if (!m || id < 0) {
+        return;
+    }
+    // CheckMenuItem(MF_BYCOMMAND) only hits the first item with that id. The
+    // same command can appear twice (e.g. File and Settings "Use SumatraPDF
+    // File Picker"), so walk the whole menu tree and update every match.
+    int n = GetMenuItemCount(m);
+    for (int i = 0; i < n; i++) {
+        MENUITEMINFOW mii{};
+        mii.cbSize = sizeof(mii);
+        mii.fMask = MIIM_ID | MIIM_SUBMENU | MIIM_STATE | MIIM_FTYPE;
+        if (!GetMenuItemInfoW(m, (UINT)i, TRUE, &mii)) {
+            continue;
+        }
+        if (mii.hSubMenu) {
+            MenuSetChecked(mii.hSubMenu, id, isChecked);
+            continue;
+        }
+        if ((int)mii.wID != id) {
+            continue;
+        }
+        mii.fMask = MIIM_STATE;
+        if (isChecked) {
+            mii.fState |= MFS_CHECKED;
+        } else {
+            mii.fState &= ~MFS_CHECKED;
+        }
+        SetMenuItemInfoW(m, (UINT)i, TRUE, &mii);
+    }
+}
+
+bool MenuSetEnabled(HMENU m, int id, bool isEnabled) {
+    ReportIf(id < 0);
+    BOOL ret = EnableMenuItem(m, (UINT)id, MF_BYCOMMAND | (isEnabled ? MF_ENABLED : MF_GRAYED));
+    return ret != -1;
+}
+
+void MenuRemove(HMENU m, int id) {
+    ReportIf(id < 0);
+    RemoveMenu(m, (UINT)id, MF_BYCOMMAND);
+}
+
+void MenuEmpty(HMENU m) {
+    while (RemoveMenu(m, 0, MF_BYPOSITION)) {
+        // no-op
+    }
+}
+
+static bool MenuSetTextRec(HMENU m, int id, MENUITEMINFOW* mii) {
+    if (SetMenuItemInfoW(m, id, FALSE, mii)) {
+        return true;
+    }
+    int n = GetMenuItemCount(m);
+    for (int i = 0; i < n; i++) {
+        HMENU sub = GetSubMenu(m, i);
+        if (sub && MenuSetTextRec(sub, id, mii)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void MenuSetText(HMENU m, int id, WStr s) {
+    ReportIf(id < 0);
+    MENUITEMINFOW mii{};
+    mii.cbSize = sizeof(mii);
+    mii.fMask = MIIM_STRING;
+    mii.fType = MFT_STRING;
+    mii.dwTypeData = CWStrTemp(s);
+    mii.cch = (uint)s.len;
+    if (MenuSetTextRec(m, id, &mii)) {
+        return;
+    }
+    // setting text on a menu item that isn't present is benign (e.g. the
+    // item was filtered out by command visibility): log it, don't assert
+    TempStr tmp = len(s) == 0 ? StrL("(null)") : ToUtf8Temp(s);
+    logf("MenuSetText(): id=%d, s='%s'\n", id, tmp);
+    LogLastError();
+}
+
+void MenuSetText(HMENU m, int id, Str s) {
+    TempWStr ws = ToWStrTemp(s);
+    MenuSetText(m, id, ws);
+}
+
+/* Make a string safe to be displayed as a menu item
+   (preserving all & so that they don't get swallowed)
+   if no change is needed, the string is returned as is,
+   else it's also saved in newResult for automatic freeing */
+TempStr MenuToSafeStringTemp(Str s) {
+    TempStr safe = str::ReplaceTemp(s, StrL("&"), StrL("&&"));
+    return safe;
+}
+
+//--- keyboard state
+
+static bool IsKeyPressed(int key) {
+    SHORT state = GetKeyState(key);
+    SHORT isDown = (SHORT)(state & 0x8000);
+    return isDown != 0;
+}
+
+bool IsShiftPressed() {
+    return IsKeyPressed(VK_SHIFT);
+}
+
+bool IsAltPressed() {
+    return IsKeyPressed(VK_MENU);
+}
+
+// a path the next Save As takes instead of showing the dialog: tests set it
+// through the control channel, so no script has to drive the system dialog
+static WStr gTestSaveFileName;
+
+void SetTestSaveFileName(Str path) {
+    wstr::Free(gTestSaveFileName);
+    gTestSaveFileName = len(path) > 0 ? ToWStr(path) : WStr{};
+}
+
+// call before GetSaveFileNameW: true when a test's path was put in ofn
+bool TakeTestSaveFileName(OPENFILENAMEW* ofn) {
+    if (len(gTestSaveFileName) == 0 || !ofn || !ofn->lpstrFile || ofn->nMaxFile == 0) {
+        return false;
+    }
+    int n = std::min(len(gTestSaveFileName), (int)ofn->nMaxFile - 1);
+    memcpy(ofn->lpstrFile, gTestSaveFileName.s, n * sizeof(WCHAR));
+    ofn->lpstrFile[n] = 0;
+    SetTestSaveFileName({});
+    return true;
+}
+
+// paths, a line each, the next multi-file Open takes instead of showing the
+// dialog: tests set them through the control channel
+static Str gTestOpenFileNames;
+
+void SetTestOpenFileNames(Str paths) {
+    str::ReplaceWithCopy(&gTestOpenFileNames, paths);
+}
+
+// call before an Open dialog: true when a test's paths were put in out
+bool TakeTestOpenFileNames(StrVec& out) {
+    if (len(gTestOpenFileNames) == 0) {
+        return false;
+    }
+    Split(&out, gTestOpenFileNames, StrL("\n"), true);
+    SetTestOpenFileNames({});
+    return len(out) > 0;
+}
+
+bool IsCtrlPressed() {
+    return IsKeyPressed(VK_CONTROL);
+}
+
+// Some mouse drivers omit MK_RBUTTON on WM_MOUSEWHEEL, the same way they omit
+// MK_CONTROL. Use this alongside the message flags so hold-right + wheel still
+// zooms.
+bool IsRightButtonPressed() {
+    return IsKeyPressed(VK_RBUTTON);
+}
+
+// Mark every key and mouse button up in this thread's key state (what
+// GetKeyState() and TranslateAccelerator() read), keeping the Caps Lock /
+// Num Lock toggles. Returns how many were down.
+int ReleaseThreadKeyState() {
+    BYTE keys[256];
+    if (!GetKeyboardState(keys)) {
+        return 0;
+    }
+    int nDown = 0;
+    for (BYTE& k : keys) {
+        if (k & 0x80) {
+            k &= ~0x80;
+            nDown++;
+        }
+    }
+    if (nDown > 0) {
+        SetKeyboardState(keys);
+    }
+    return nDown;
+}
+
+//--- cursors / mouse tracking
+
+Point GetCursorPosition() {
+    POINT pt{};
+    GetCursorPos(&pt);
+    return {pt.x, pt.y};
+}
+
+bool HwndIsCursorOverWindow(HWND hwnd) {
+    Point pt = GetCursorPosition();
+    Rect rcWnd = HwndWindowRect(hwnd);
+    return rcWnd.Contains(pt);
+}
+
+Point HwndGetCursorPos(HWND hwnd) {
+    return HwndScreenToClient(hwnd, GetCursorPosition());
+}
+
+static LPWSTR knownCursorIds[] = {IDC_ARROW,  IDC_IBEAM,    IDC_HAND,     IDC_SIZEALL, IDC_SIZEWE,
+                                  IDC_SIZENS, IDC_SIZENWSE, IDC_SIZENESW, IDC_NO,      IDC_CROSS};
+
+static HCURSOR cachedCursors[dimof(knownCursorIds)]{};
+
+static int GetCursorIndex(LPWSTR cursorId) {
+    int n = dimofi(knownCursorIds);
+    for (int i = 0; i < n; i++) {
+        if (cursorId == knownCursorIds[i]) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+HCURSOR GetCachedCursor(LPWSTR cursorId) {
+    int i = GetCursorIndex(cursorId);
+    ReportIf(i < 0);
+    if (i < 0) {
+        return nullptr;
+    }
+    if (nullptr == cachedCursors[i]) {
+        cachedCursors[i] = LoadCursor(nullptr, cursorId);
+        ReportIf(cachedCursors[i] == nullptr);
+    }
+    return cachedCursors[i];
+}
+
+void SetCursorCached(LPWSTR cursorId) {
+    HCURSOR c = GetCachedCursor(cursorId);
+    HCURSOR prevCursor = GetCursor();
+    if (c == prevCursor) {
+        return;
+    }
+    SetCursor(c);
+}
+
+void DeleteCachedCursors() {
+    // LoadCursor(nullptr, id) returns shared system cursors that must not be destroyed
+    for (HCURSOR& cur : cachedCursors) {
+        cur = nullptr;
+    }
+}
+
+// 0 - metric (centimeters etc.)
+// 1 - imperial (inches etc.)
+// this triggers drmemory. Force no inlining so that it's easy to write a
+// localized suppression
+__declspec(noinline) int GetMeasurementSystem() {
+    WCHAR unitSystem[2]{};
+    GetLocaleInfoW(LOCALE_USER_DEFAULT, LOCALE_IMEASURE, unitSystem, dimof(unitSystem));
+    if (unitSystem[0] == '0') {
+        return 0;
+    }
+    return 1;
+}
+
+// ask for getting WM_MOUSELEAVE for the window
+// returns true if started tracking
+bool TrackMouseLeave(HWND hwnd) {
+    TRACKMOUSEEVENT tme{};
+    tme.cbSize = sizeof(TRACKMOUSEEVENT);
+    tme.dwFlags = TME_QUERY;
+    tme.hwndTrack = hwnd;
+    TrackMouseEvent(&tme);
+    if (0 != (tme.dwFlags & TME_LEAVE)) {
+        // is already tracking
+        return false;
+    }
+    tme.dwFlags = TME_LEAVE;
+    tme.hwndTrack = hwnd;
+    TrackMouseEvent(&tme);
+    return true;
+}
+
+//--- handles
+
+bool IsValidHandle(HANDLE h) {
+    return !(h == nullptr || h == INVALID_HANDLE_VALUE);
+}
+
+// close handle returned by FindFirstFile()
+bool SafeFindClose(HANDLE* hPtr) {
+    HANDLE h = *hPtr;
+    if (!IsValidHandle(h)) {
+        *hPtr = nullptr;
+        return false;
+    }
+    BOOL ok = FindClose(h);
+    *hPtr = nullptr;
+    return !!ok;
+}
+
+// This is just to satisfy /analyze. CloseHandle(nullptr) works perfectly fine
+// but /analyze complains anyway
+bool SafeCloseHandle(HANDLE* hPtr) {
+    HANDLE h = *hPtr;
+    if (!IsValidHandle(h)) {
+        *hPtr = nullptr;
+        return false;
+    }
+    BOOL ok = CloseHandle(h);
+    *hPtr = nullptr;
+    return !!ok;
+}
+
+//--- OS / process / CPU
+
+// Check if we were launched by PowerShell with stdout redirected to a pipe.
+// PowerShell's pipe redirection has known issues with GUI apps using WriteFile.
+static bool FindProcessEntry(HANDLE hSnapshot, DWORD pid, PROCESSENTRY32W* pe) {
+    pe->dwSize = sizeof(*pe);
+    for (BOOL ok = Process32FirstW(hSnapshot, pe); ok; ok = Process32NextW(hSnapshot, pe)) {
+        if (pe->th32ProcessID == pid) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool WasLaunchedByPowershellWithPipeRedirect() {
+    HANDLE hStdout = GetStdHandle(STD_OUTPUT_HANDLE);
+    if (hStdout == INVALID_HANDLE_VALUE || hStdout == nullptr || GetFileType(hStdout) != FILE_TYPE_PIPE) {
+        return false;
+    }
+
+    HANDLE hSnapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (hSnapshot == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    AutoCall closeSnapshot(CloseHandle, hSnapshot);
+
+    // our entry gives the parent pid, the parent's entry its exe name
+    PROCESSENTRY32W pe = {};
+    if (!FindProcessEntry(hSnapshot, GetCurrentProcessId(), &pe) ||
+        !FindProcessEntry(hSnapshot, pe.th32ParentProcessID, &pe)) {
+        return false;
+    }
+    TempStr parentName = ToUtf8Temp(WStr(pe.szExeFile));
+    return str::StartsWithI(parentName, StrL("pwsh.exe")) || str::StartsWithI(parentName, StrL("powershell"));
+}
+
+bool IsProcessRunningElevated() {
+    HANDLE token = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) {
+        return false;
+    }
+    TOKEN_ELEVATION elevation{};
+    DWORD size = sizeof(elevation);
+    BOOL ok = GetTokenInformation(token, TokenElevation, &elevation, size, &size);
+    CloseHandle(token);
+    if (!ok) {
+        return false;
+    }
+    return elevation.TokenIsElevated != 0;
+}
+
+// Unlike IsProcessRunningElevated(), which can be true for a standard user
+// when UAC is turned off, checks for an enabled Administrators group.
+bool IsProcessAdmin() {
+    BYTE sid[SECURITY_MAX_SID_SIZE];
+    DWORD size = sizeof(sid);
+    BOOL isMember = FALSE;
+    if (!CreateWellKnownSid(WinBuiltinAdministratorsSid, nullptr, sid, &size)) {
+        return false;
+    }
+    return CheckTokenMembership(nullptr, sid, &isMember) && isMember;
+}
+
+// We assume that if OpenProcess() works, we are at the same or greater
+// elevation level
+// I tried to run IsProcessRunningElevated() on 2 processes but this didn't
+// work if we're not elevated and other process is (because we can't OpenProcess())
+bool CanTalkToProcess(DWORD procId) {
+    BOOL inheritHandle = FALSE;
+    HANDLE hProc = OpenProcess(PROCESS_QUERY_INFORMATION, inheritHandle, procId);
+    if (hProc) {
+        CloseHandle(hProc);
+        return true;
+    }
+    return false;
+}
+
+i64 ProcessAgeMs(DWORD procId) {
+    HANDLE hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, procId);
+    if (!hProc) {
+        return -1;
+    }
+    FILETIME created, exited, kernel, user;
+    BOOL ok = GetProcessTimes(hProc, &created, &exited, &kernel, &user);
+    CloseHandle(hProc);
+    if (!ok) {
+        return -1;
+    }
+    FILETIME now;
+    GetSystemTimeAsFileTime(&now);
+    i64 diff = (i64)(((u64)now.dwHighDateTime << 32 | now.dwLowDateTime) -
+                     ((u64)created.dwHighDateTime << 32 | created.dwLowDateTime));
+    return diff / 10000; // 100ns units
+}
+
+/* Ensure that the rectangle is at least partially in the work area on a
+   monitor. The rectangle is shifted into the work area if necessary. */
+
+bool GetOsVersion(OSVERSIONINFOEX& ver) {
+    ZeroMemory(&ver, sizeof(ver));
+    ver.dwOSVersionInfoSize = sizeof(ver);
+#pragma warning(push)
+#pragma warning(disable : 4996)  // 'GetVersionEx': was declared deprecated
+#pragma warning(disable : 28159) // Consider using 'IsWindows*' instead of 'GetVersionExW'
+    // see: https://msdn.microsoft.com/en-us/library/windows/desktop/dn424972(v=vs.85).aspx
+    // starting with Windows 8.1, GetVersionEx will report a wrong version number
+    // unless the OS's GUID has been explicitly added to the compatibility manifest
+    BOOL ok = GetVersionEx((OSVERSIONINFO*)&ver); // NOLINT
+#pragma warning(pop)
+    return !!ok;
+}
+
+TempStr OsNameFromVerTemp(const OSVERSIONINFOEX& ver) {
+    if (VER_PLATFORM_WIN32_NT != ver.dwPlatformId) {
+        return StrL("9x");
+    }
+    if (ver.dwMajorVersion == 6 && ver.dwMinorVersion == 3) {
+        return StrL("8.1"); // or Server 2012 R2
+    }
+    if (ver.dwMajorVersion == 6 && ver.dwMinorVersion == 2) {
+        return StrL("8"); // or Server 2012
+    }
+    if (ver.dwMajorVersion == 6 && ver.dwMinorVersion == 1) {
+        return StrL("7"); // or Server 2008 R2
+    }
+    if (ver.dwMajorVersion == 10) {
+        // ver.dwMinorVersion seems to always be 0
+        int buildNo = (int)(ver.dwBuildNumber & 0xFFFF);
+        return fmt("10.%d", buildNo);
+    }
+
+    // either a newer or an older NT version, neither of which we support
+    return fmt("NT %u.%u", ver.dwMajorVersion, ver.dwMinorVersion);
+}
+
+TempStr GetWindowsVerTemp() {
+    OSVERSIONINFOEX ver{};
+    if (!GetOsVersion(ver)) {
+        return StrL("unknown");
+    }
+    return OsNameFromVerTemp(ver);
+}
+
+bool IsProcess64() {
+    return 8 == sizeof(void*);
+}
+
+bool IsProcess32() {
+    return 4 == sizeof(void*);
+}
+
+// https://learn.microsoft.com/en-us/windows/win32/api/wow64apiset/nf-wow64apiset-iswow64process
+bool IsRunningInWow64() {
+    if (IsProcess64()) {
+        // only 32-bit build can run under wow
+        return false;
+    }
+    BOOL isWow = FALSE;
+    if (IsWow64Process(GetCurrentProcess(), &isWow)) {
+        return isWow == TRUE;
+    }
+    return false;
+}
+
+// return true if running on a 64-bit OS
+bool IsOs64() {
+    // 64-bit processes can only run on a 64-bit OS,
+    // 32-bit processes run on a 64-bit OS under WOW64
+    return IsProcess64() || IsRunningInWow64();
+}
+
+bool IsArmBuild() {
+    return IS_ARM_64 == 1;
+}
+
+// number of logical processors available to the process
+
+// return true if OS and our process have the same arch (i.e. both are 32bit
+// or both are 64bit)
+bool IsProcessAndOsArchSame() {
+    return IsProcess64() == IsOs64();
+}
+
+void DisableDataExecution() {
+    // Win7+; 32-bit only (fails with ERROR_NOT_SUPPORTED on 64-bit processes)
+    SetProcessDEPPolicy(PROCESS_DEP_ENABLE);
+}
+
+u32 CpuID() {
+#if IS_ARM_64
+    // https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-isprocessorfeaturepresent
+    u32 res = 0;
+    if (IsProcessorFeaturePresent(PF_ARM_NEON_INSTRUCTIONS_AVAILABLE)) {
+        res |= kCpuNEON;
+    }
+    if (IsProcessorFeaturePresent(PF_ARM_V8_CRYPTO_INSTRUCTIONS_AVAILABLE)) {
+        res |= kCpuArmCrypto;
+    }
+    if (IsProcessorFeaturePresent(PF_ARM_V81_ATOMIC_INSTRUCTIONS_AVAILABLE)) {
+        res |= kCpuArmAtomics;
+    }
+    if (IsProcessorFeaturePresent(PF_ARM_V82_DP_INSTRUCTIONS_AVAILABLE)) {
+        res |= kCpuArmDotProd;
+    }
+    return res;
+#else
+    // https://learn.microsoft.com/en-us/cpp/intrinsics/cpuid-cpuidex?view=msvc-170
+    u32 f_1_ECX_ = 0;
+    u32 f_1_EDX_ = 0;
+    u32 f_7_EBX_ = 0;
+
+    u32 res = 0;
+    int cpuInfo[4]{};
+    __cpuid(cpuInfo, 0);
+    int nIds = cpuInfo[0];
+    if (nIds >= 1) {
+        __cpuid(cpuInfo, 1);
+        f_1_ECX_ = cpuInfo[2];
+        f_1_EDX_ = cpuInfo[3];
+    }
+    if (nIds >= 7) {
+        __cpuid(cpuInfo, 7);
+        f_7_EBX_ = cpuInfo[1];
+    }
+
+    // {register bits, bit no, flag}
+    const struct {
+        u32 reg;
+        int bit;
+        u32 flag;
+    } kBits[] = {
+        {f_1_EDX_, 23, kCpuMMX},   {f_1_EDX_, 25, kCpuSSE},   {f_1_EDX_, 26, kCpuSSE2}, {f_1_ECX_, 0, kCpuSSE3},
+        {f_1_ECX_, 19, kCpuSSE41}, {f_1_ECX_, 20, kCpuSSE42}, {f_1_ECX_, 28, kCpuAVX},  {f_7_EBX_, 5, kCpuAVX2},
+    };
+    for (auto& b : kBits) {
+        if (b.reg & (1u << b.bit)) {
+            res |= b.flag;
+        }
+    }
+    return res;
+#endif
+}
+
+// most capable first, so the first match is the latest supported
+// clang-format off
+static const struct {
+    u32 flag;
+    Str name;
+} kCpuFeatures[] = {
+    {kCpuAVX2, StrL("avx2")},   {kCpuAVX, StrL("avx")},   {kCpuSSE42, StrL("sse42")},
+    {kCpuSSE41, StrL("sse41")}, {kCpuSSE3, StrL("sse3")}, {kCpuSSE2, StrL("sse2")},
+    {kCpuSSE, StrL("sse")},     {kCpuMMX, StrL("mmx")},
+    {kCpuArmDotProd, StrL("dotprod")}, {kCpuArmAtomics, StrL("atomics")}, {kCpuArmCrypto, StrL("crypto")},
+    {kCpuNEON, StrL("neon")},
+};
+// clang-format on
+
+Str LatestSupportedSIMD() {
+    u32 id = CpuID();
+    for (auto& f : kCpuFeatures) {
+        if ((id & f.flag) && f.flag != kCpuMMX) {
+            return f.name;
+        }
+    }
+    return StrL("none");
+}
+
+// space-separated names of every feature the CPU has, for the crash report
+TempStr CpuFeaturesTemp() {
+    u32 id = CpuID();
+    str::Builder sb;
+    for (auto& f : kCpuFeatures) {
+        if (id & f.flag) {
+            sb.Append(f.name);
+            sb.AppendChar(' ');
+        }
+    }
+    return ToStrTemp(sb);
+}
+
+//--- environment / errors / paths
+
+// empty if not set
+TempStr GetEnvVariableTemp(Str name) {
+    WCHAR bufStatic[256];
+    WCHAR* buf = &bufStatic[0];
+    DWORD cchBufSize = dimof(bufStatic);
+    WCHAR* nameW = CWStrTemp(name);
+    DWORD res = GetEnvironmentVariableW(nameW, buf, cchBufSize);
+    if (res == 0) {
+        // env variable doesn't exist
+        return {};
+    }
+    if (res >= cchBufSize) {
+        // buffer was too small
+        cchBufSize = res + 4; // +4 jic
+        buf = AllocArrayTemp<WCHAR>((int)cchBufSize);
+        res = GetEnvironmentVariableW(nameW, buf, cchBufSize);
+        if (res == 0 || res >= cchBufSize) {
+            ReportIf(true);
+            return {};
+        }
+    }
+    return ToUtf8Temp(WStr(buf, (int)res));
+}
+
+TempStr GetLastErrorStrTemp(DWORD& err) {
+    if (err == 0) {
+        err = GetLastError();
+    }
+    if (err == 0) {
+        return StrL("");
+    }
+    WCHAR* msgBuf = nullptr;
+    DWORD flags = FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS;
+    // WinHTTP's errors (12001 - 12999) are in its own message table
+    constexpr DWORD kWinHttpErrorFirst = 12001;
+    constexpr DWORD kWinHttpErrorLast = 12999;
+    HMODULE from = nullptr;
+    if (err >= kWinHttpErrorFirst && err <= kWinHttpErrorLast) {
+        from = GetModuleHandleW(L"winhttp.dll");
+    }
+    if (from) {
+        flags |= FORMAT_MESSAGE_FROM_HMODULE;
+    }
+    DWORD lang = MAKELANGID(LANG_NEUTRAL, SUBLANG_DEFAULT);
+    DWORD ferr = FormatMessageW(flags, from, err, lang, (LPWSTR)&msgBuf, 0, nullptr);
+    if (!ferr || !msgBuf) {
+        return StrL("");
+    }
+    TempStr res = ToUtf8Temp(msgBuf);
+    LocalFree(msgBuf);
+    return res;
+}
+
+void LogLastError(DWORD err) {
+    TempStr msg = GetLastErrorStrTemp(err);
+    if (str::IsNull(msg)) {
+        msg = StrL("");
+    }
+    str::TrimWSInPlace(msg, str::TrimOpt::Both);
+    logf("LogLastError: 0x%x (%d) '%s'\n", (int)err, (int)err, msg);
+}
+
+// Handle exhaustion (USER / GDI objects, desktop heap) is the usual cause;
+// an unregistered class or a destroyed parent are the others.
+void LogCreateWindowFailed(Str what, DWORD err, HINSTANCE inst, const WCHAR* className, DWORD style, DWORD exStyle,
+                           HWND parent) {
+    TempStr cls = StrL("(null)");
+    int classOk = -1;
+    if (className) {
+        if (IS_INTRESOURCE(className)) {
+            cls = fmt("atom %d", (int)(uintptr_t)className);
+        } else {
+            cls = ToUtf8Temp(className);
+        }
+        WNDCLASSEXW wc{};
+        wc.cbSize = sizeof(wc);
+        classOk = GetClassInfoExW(inst, className, &wc) ? 1 : 0;
+    }
+    WCHAR desktop[128]{};
+    HDESK hdesk = GetThreadDesktop(GetCurrentThreadId());
+    if (!hdesk || !GetUserObjectInformationW(hdesk, UOI_NAME, desktop, sizeof(desktop) - sizeof(WCHAR), nullptr)) {
+        desktop[0] = 0;
+    }
+    DWORD errCopy = err;
+    TempStr errMsg = GetLastErrorStrTemp(errCopy);
+    if (str::IsNull(errMsg)) {
+        errMsg = StrL("");
+    }
+    str::TrimWSInPlace(errMsg, str::TrimOpt::Both);
+    logf(
+        "%s: CreateWindowExW failed, lastError: %d '%s', class: '%s' registered: %d, style: 0x%x, exStyle: 0x%x, "
+        "parent: 0x%p isWindow: %d\n",
+        what, (int)err, errMsg, cls, classOk, (int)style, (int)exStyle, parent, parent ? (int)IsWindow(parent) : -1);
+    HANDLE proc = GetCurrentProcess();
+    logf("%s: USER objects: %d (peak %d), GDI objects: %d (peak %d), desktop: '%s'\n", what,
+         (int)GetGuiResources(proc, GR_USEROBJECTS), (int)GetGuiResources(proc, GR_USEROBJECTS_PEAK),
+         (int)GetGuiResources(proc, GR_GDIOBJECTS), (int)GetGuiResources(proc, GR_GDIOBJECTS_PEAK),
+         ToUtf8Temp(desktop));
+}
+
+TempStr GetSpecialFolderTemp(int csidl, bool createIfMissing) {
+    if (createIfMissing) {
+        csidl = csidl | CSIDL_FLAG_CREATE;
+    }
+    WCHAR path[MAX_PATH]{};
+    HRESULT res = SHGetFolderPathW(nullptr, csidl, nullptr, 0, path);
+    if (S_OK != res) {
+        return {};
+    }
+    return ToUtf8Temp(path);
+}
+
+// temp directory
+
+// GetTempPathW() returns the size the path needs, including the terminator,
+// when the buffer is too small, and writes nothing. Retry with that size.
+// initialCch is a parameter so tests can force the retry.
+// not GetTempPath2W(): it only differs for processes running as SYSTEM,
+// which we never are
+TempStr GetTempDirTemp(int initialCch) {
+    int cchBuf = initialCch < 1 ? 1 : initialCch;
+    WCHAR* dir = AllocArrayTemp<WCHAR>(cchBuf + 1);
+    if (!dir) {
+        return {};
+    }
+    DWORD cch = GetTempPathW((DWORD)cchBuf, dir);
+    if (cch == 0) {
+        return {};
+    }
+    if ((int)cch < cchBuf) {
+        return ToUtf8Temp(WStr(dir, (int)cch));
+    }
+    WCHAR* buf = AllocArrayTemp<WCHAR>((int)cch + 1);
+    if (!buf) {
+        return {};
+    }
+    DWORD cch2 = GetTempPathW(cch, buf);
+    if (cch2 == 0 || cch2 >= cch) {
+        return {};
+    }
+    return ToUtf8Temp(WStr(buf, (int)cch2));
+}
+
+void ChangeCurrDirToDocuments() {
+    TempStr dir = GetSpecialFolderTemp(CSIDL_MYDOCUMENTS);
+    WCHAR* dirW = CWStrTemp(dir);
+    SetCurrentDirectoryW(dirW);
+}
+
+TempStr ResolveLnkTemp(Str path) {
+    TempWStr pathW = ToWStrTemp(path);
+    if (!pathW.s) {
+        return {};
+    }
+
+    AutoReleaseComPtr<IShellLink> lnk;
+    if (!lnk.Create(CLSID_ShellLink)) {
+        return {};
+    }
+
+    AutoReleaseComQIPtr<IPersistFile> file(lnk);
+    if (!file) {
+        return {};
+    }
+
+    HRESULT hRes = file->Load(pathW.s, STGM_READ);
+    if (FAILED(hRes)) {
+        return {};
+    }
+
+    hRes = lnk->Resolve(nullptr, SLR_NO_UI | SLR_NOSEARCH);
+    if (FAILED(hRes)) {
+        return {};
+    }
+
+    WCHAR newPath[MAX_PATH]{};
+    hRes = lnk->GetPath(newPath, MAX_PATH, nullptr, 0);
+    if (FAILED(hRes)) {
+        return {};
+    }
+
+    return ToUtf8Temp(newPath);
+}
+
+bool CreateShortcut(Str shortcutPath, Str exePath, Str args, Str description, int iconIndex) {
+    TempWStr ws;
+    AutoCoUninitialize com;
+
+    AutoReleaseComPtr<IShellLink> lnk;
+    if (!lnk.Create(CLSID_ShellLink)) {
+        return false;
+    }
+
+    AutoReleaseComQIPtr<IPersistFile> file(lnk);
+    if (!file) {
+        return false;
+    }
+
+    ws = ToWStrTemp(exePath);
+    HRESULT hr = lnk->SetPath(ws.s);
+    if (FAILED(hr)) {
+        return false;
+    }
+
+    lnk->SetWorkingDirectory(path::GetDirTemp(ws).s);
+    // lnk->SetShowCmd(SW_SHOWNORMAL);
+    // lnk->SetHotkey(0);
+    lnk->SetIconLocation(ws.s, iconIndex);
+    if (args) {
+        ws = ToWStrTemp(args);
+        lnk->SetArguments(ws.s);
+    }
+    if (description) {
+        ws = ToWStrTemp(description);
+        lnk->SetDescription(ws.s);
+    }
+
+    ws = ToWStrTemp(shortcutPath);
+    hr = file->Save(ws.s, TRUE);
+    return SUCCEEDED(hr);
+}
+
+//--- process launch / shell
+
+// SHAddToRecentDocs blocks while the shell resolves the path and writes
+// Recent, ~40 ms for a local file and longer on a network path. Run it off
+// the UI thread with COM initialized and a heap-owned path.
+static void AddPathToRecentDocsOnThread(WCHAR* pathW) {
+    HRESULT hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    bool comInitedByUs = SUCCEEDED(hr);
+    if (!comInitedByUs && hr != RPC_E_CHANGED_MODE) {
+        logf("AddPathToRecentDocsOnThread: CoInitializeEx failed hr=0x%08x\n", (unsigned)hr);
+        free(pathW);
+        return;
+    }
+
+    if (pathW) {
+        SHAddToRecentDocs(SHARD_PATH, pathW);
+    }
+    free(pathW);
+
+    if (comInitedByUs) {
+        CoUninitialize();
+    }
+}
+
+void AddPathToRecentDocs(Str path) {
+    if (len(path) == 0) {
+        return;
+    }
+    WCHAR* owned = ToWStr(path).s; // heap; thread frees
+    if (!owned) {
+        return;
+    }
+    RunAsync(MkFunc0(AddPathToRecentDocsOnThread, owned), StrL("AddPathToRecentDocs"));
+}
+
+// based on http://mdb-blog.blogspot.com/2013/01/nsis-lunch-program-as-user-from-uac.html
+// uses $WINDIR\explorer.exe to launch cmd
+// Other promising approaches:
+// - http://blogs.msdn.com/b/oldnewthing/archive/2013/11/18/10468726.aspx
+// - http://brandonlive.com/2008/04/27/getting-the-shell-to-run-an-application-for-you-part-2-how/
+// - http://www.codeproject.com/Articles/23090/Creating-a-process-with-Medium-Integration-Level-f
+// Approaches tried but didn't work:
+// - http://stackoverflow.com/questions/3298611/run-my-program-asuser
+// - using CreateProcessAsUser() with hand-crafted token
+// It'll always run the process, might fail to run non-elevated if fails to find explorer.exe
+// Also, if explorer.exe is running elevated, it'll probably run elevated as well.
+void RunNonElevated(Str exePath) {
+    if (!file::Exists(exePath)) {
+        logf("RunNonElevated: file '%s' doesn't exist\n", exePath);
+        return;
+    }
+    logf("RunNonElevated: '%s'\n", exePath);
+    TempStr cmd;
+    TempStr explorerPath;
+    WCHAR buf[MAX_PATH] = {};
+    uint res = GetWindowsDirectoryW(buf, dimof(buf));
+    if (0 == res || res >= dimof(buf)) {
+        goto Run;
+    }
+    explorerPath = ToUtf8Temp(buf);
+    explorerPath = path::JoinTemp(explorerPath, StrL("explorer.exe"));
+    if (!file::Exists(explorerPath)) {
+        goto Run;
+    }
+    cmd = fmt("\"%s\" \"%s\"", explorerPath, exePath);
+Run:
+    // LaunchProcessInDir needs the exe quoted: "C:\Program Files\..." would
+    // otherwise first try to run C:\Program.exe
+    if (len(cmd) == 0) {
+        cmd = fmt("\"%s\"", exePath);
+    }
+    HANDLE h = LaunchProcessInDir(cmd);
+    SafeCloseHandle(&h);
+}
+
+bool gBlockExternalLaunch = false;
+int gExternalLaunchesBlocked = 0;
+static Str gExternalLaunchAllowDir;
+
+void SetExternalLaunchAllowDir(Str dir) {
+    str::ReplaceWithCopy(&gExternalLaunchAllowDir, dir);
+    int n = len(gExternalLaunchAllowDir);
+    if (n > 1) {
+        char c = gExternalLaunchAllowDir.s[n - 1];
+        if (c == '\\' || c == '/') {
+            gExternalLaunchAllowDir.len--;
+            gExternalLaunchAllowDir.s[n - 1] = 0;
+        }
+    }
+}
+
+// a stand-in the test put in its -appdata directory, not a browser or a folder
+static bool ExternalLaunchAllowed(Str what) {
+    int n = len(gExternalLaunchAllowDir);
+    if (n == 0 || len(what) <= n || !str::StartsWithI(what, gExternalLaunchAllowDir)) {
+        return false;
+    }
+    char sep = what.s[n];
+    return sep == '\\' || sep == '/';
+}
+
+bool ExternalLaunchBlocked(Str what) {
+    if (!gBlockExternalLaunch || ExternalLaunchAllowed(what)) {
+        return false;
+    }
+    logf("ExternalLaunchBlocked: not opening '%s' in test mode\n", what);
+    gExternalLaunchesBlocked++;
+    return true;
+}
+
+bool LaunchFileShell(Str path, Str params, Str verb, bool hidden) {
+    if (len(path) == 0 || ExternalLaunchBlocked(path)) {
+        return false;
+    }
+
+    SHELLEXECUTEINFOW sei{};
+    sei.cbSize = sizeof(sei);
+    sei.fMask = SEE_MASK_FLAG_NO_UI;
+    sei.lpVerb = CWStrTemp(verb);
+    sei.lpFile = CWStrTemp(path);
+    sei.lpParameters = CWStrTemp(params);
+    sei.nShow = hidden ? SW_HIDE : SW_SHOWNORMAL;
+    BOOL ok = ShellExecuteExW(&sei);
+    if (!ok) {
+        DWORD err = GetLastError();
+        logf("LaunchFile: ShellExecuteExW path: '%s' params: '%s' verb: '%s'\n", path, params, verb);
+        LogLastError(err);
+        return false;
+    }
+    logf("LaunchFileShell: launched '%s'\n", path);
+    return true;
+}
+
+bool LaunchBrowser(Str url) {
+    return LaunchFileShell(url, Str(), StrL("open"));
+}
+
+static Str FileManagerPathTemp(Str path) {
+    // strip \\?\ prefix — shell APIs (ILCreateFromPath, explorer.exe) don't understand it
+    if (str::TrimPrefix(path, StrL("\\\\?\\UNC\\"))) {
+        return str::JoinTemp(StrL("\\\\"), path);
+    }
+    str::TrimPrefix(path, StrL("\\\\?\\"));
+    return path;
+}
+
+void OpenPathInDefaultFileManager(Str path) {
+    if (len(path) == 0 || ExternalLaunchBlocked(path)) {
+        return;
+    }
+    path = FileManagerPathTemp(path);
+
+    // Use SHOpenFolderAndSelectItems which respects the default file manager
+    // (e.g. Directory Opus) instead of hardcoding explorer.exe
+    WCHAR* pathW = CWStrTemp(path);
+    PIDLIST_ABSOLUTE pidl = ILCreateFromPathW(pathW);
+    if (pidl) {
+        SHOpenFolderAndSelectItems(pidl, 0, nullptr, 0);
+        ILFree(pidl);
+        return;
+    }
+
+    // fallback to using explorer.exe
+    WCHAR winDir[MAX_PATH]{};
+    UINT n = GetWindowsDirectoryW(winDir, MAX_PATH);
+    if (n == 0 || n >= MAX_PATH) return;
+    TempStr explorer = ToUtf8Temp(winDir);
+    explorer = path::JoinTemp(explorer, StrL("explorer.exe"));
+    if (!file::Exists(explorer)) return;
+    TempStr args = fmt("/select,\"%s\"", path);
+    CreateProcessHelper(explorer, args);
+}
+
+void OpenFilesInDefaultManager(Str folder, const StrVec& files) {
+    if (len(folder) == 0 || files.IsEmpty() || ExternalLaunchBlocked(folder)) {
+        return;
+    }
+    folder = FileManagerPathTemp(folder);
+    PIDLIST_ABSOLUTE parent = ILCreateFromPathW(CWStrTemp(folder));
+    if (parent) {
+        Vec<PIDLIST_ABSOLUTE> items;
+        Vec<PCUITEMID_CHILD> children;
+        for (Str path : files) {
+            PIDLIST_ABSOLUTE item = ILCreateFromPathW(CWStrTemp(FileManagerPathTemp(path)));
+            if (item) {
+                VecAppend(items, item);
+                VecAppend(children, (PCUITEMID_CHILD)ILFindLastID(item));
+            }
+        }
+        HRESULT result =
+            len(children) > 0 ? SHOpenFolderAndSelectItems(parent, len(children), children.els, 0) : E_FAIL;
+        for (auto item : items) {
+            ILFree(item);
+        }
+        ILFree(parent);
+        if (SUCCEEDED(result)) {
+            return;
+        }
+    }
+    LaunchFileShell(folder, {}, StrL("open"));
+}
+
+HANDLE LaunchProcessWithCmdLine(Str exe, Str cmdLine) {
+    PROCESS_INFORMATION pi = {nullptr};
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+
+    // first cmd-line argument should be the exe name
+    TempStr cmd = fmt("\"%s\" %s", exe, cmdLine);
+    WCHAR* cmdLineW = CWStrTemp(cmd);
+
+    WCHAR* exeW = CWStrTemp(exe);
+    // note: cmdLineW is modified by CreateProcessW so must be writeable
+    BOOL ok = CreateProcessW(exeW, cmdLineW, nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi);
+    if (!ok) {
+        return nullptr;
+    }
+
+    CloseHandle(pi.hThread);
+    return pi.hProcess;
+}
+
+// cmdLine must contain quoted exe path as first argument
+HANDLE LaunchProcessInDir(Str cmdLine, Str currDir, DWORD flags, HANDLE parent) {
+    PROCESS_INFORMATION pi = {nullptr};
+    STARTUPINFOEXW si{};
+    si.StartupInfo.cb = sizeof(STARTUPINFOW);
+    defer {
+        if (si.lpAttributeList) {
+            DeleteProcThreadAttributeList(si.lpAttributeList);
+        }
+    };
+    if (parent) {
+        SIZE_T size = 0;
+        InitializeProcThreadAttributeList(nullptr, 1, 0, &size);
+        auto* attrs = (LPPROC_THREAD_ATTRIBUTE_LIST)AllocArrayTemp<u8>((int)size);
+        if (!InitializeProcThreadAttributeList(attrs, 1, 0, &size)) {
+            return nullptr;
+        }
+        si.lpAttributeList = attrs;
+        if (!UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_PARENT_PROCESS, &parent, sizeof(parent), nullptr,
+                                       nullptr)) {
+            return nullptr;
+        }
+        si.StartupInfo.cb = sizeof(si);
+        flags |= EXTENDED_STARTUPINFO_PRESENT;
+    }
+
+    // CreateProcess() might modify cmd line argument, so make a copy
+    // in case caller provides a read-only string
+    WCHAR* cmdLineW = CWStrTemp(cmdLine);
+    // lpCurrentDirectory must be nullptr (inherit caller's dir) when no dir is
+    // given. CWStrTemp() of an empty Str returns a non-null L"" which
+    // CreateProcessW rejects (ERROR_DIRECTORY), so map empty -> nullptr.
+    WCHAR* dirW = len(currDir) == 0 ? nullptr : CWStrTemp(currDir);
+    if (!CreateProcessW(nullptr, cmdLineW, nullptr, nullptr, FALSE, flags, nullptr, dirW, &si.StartupInfo, &pi)) {
+        return nullptr;
+    }
+
+    CloseHandle(pi.hThread);
+    return pi.hProcess;
+}
+
+bool CreateProcessHelper(Str exe, Str args) {
+    if (len(args) == 0) {
+        args = StrL("");
+    }
+    TempStr cmd = fmt("\"%s\" %s", exe, args);
+    AutoCloseHandle process = LaunchProcessInDir(cmd);
+    return process != nullptr;
+}
+
+bool LaunchElevated(Str path, Str cmdline) {
+    return LaunchFileShell(path, cmdline, StrL("runas"));
+}
+
+// Run elevated, wait for it to finish and return its exit code. 1 if it
+// couldn't start, e.g. the UAC prompt was declined.
+int RunElevatedAndWait(Str path, Str cmdline) {
+    SHELLEXECUTEINFOW sei{};
+    sei.cbSize = sizeof(sei);
+    sei.fMask = SEE_MASK_FLAG_NO_UI | SEE_MASK_NOCLOSEPROCESS;
+    sei.lpVerb = L"runas";
+    sei.lpFile = CWStrTemp(path);
+    sei.lpParameters = CWStrTemp(cmdline);
+    sei.nShow = SW_SHOWNORMAL;
+    if (!ShellExecuteExW(&sei) || !sei.hProcess) {
+        logf("RunElevatedAndWait: ShellExecuteExW failed for '%s' '%s'\n", path, cmdline);
+        LogLastError();
+        return 1;
+    }
+    WaitForSingleObject(sei.hProcess, INFINITE);
+    DWORD exitCode = 1;
+    GetExitCodeProcess(sei.hProcess, &exitCode);
+    CloseHandle(sei.hProcess);
+    logf("RunElevatedAndWait: '%s' exited with %d\n", path, (int)exitCode);
+    return (int)exitCode;
+}
+
+//--- console
+
+enum class ConsoleState {
+    Uninitialized,
+    NoConsole,
+    StdoutRedirected,
+    AttachedToParent,
+    AllocatedNew,
+};
+
+static ConsoleState gConsoleState = ConsoleState::Uninitialized;
+static HANDLE gOriginalStdout = INVALID_HANDLE_VALUE;
+static HANDLE gOriginalStderr = INVALID_HANDLE_VALUE;
+
+static void InitConsoleState() {
+    if (gConsoleState != ConsoleState::Uninitialized) {
+        return;
+    }
+
+    gOriginalStdout = GetStdHandle(STD_OUTPUT_HANDLE);
+    gOriginalStderr = GetStdHandle(STD_ERROR_HANDLE);
+    if (gOriginalStdout != INVALID_HANDLE_VALUE && gOriginalStdout != nullptr) {
+        DWORD fileType = GetFileType(gOriginalStdout);
+        if (fileType == FILE_TYPE_DISK) {
+            gConsoleState = ConsoleState::StdoutRedirected;
+            return;
+        }
+        // PowerShell pipe redirection breaks WriteFile from GUI apps; attach to console instead.
+        if (fileType == FILE_TYPE_PIPE && !WasLaunchedByPowershellWithPipeRedirect()) {
+            gConsoleState = ConsoleState::StdoutRedirected;
+            return;
+        }
+    }
+
+    gConsoleState = ConsoleState::NoConsole;
+}
+
+static bool StdoutRedirected() {
+    InitConsoleState();
+    return gConsoleState == ConsoleState::StdoutRedirected;
+}
+
+// https://www.tillett.info/2013/05/13/how-to-create-a-windows-program-that-works-as-both-as-a-gui-and-console-application/
+// TODO: see if https://github.com/apenwarr/fixconsole/blob/master/fixconsole_windows.go would improve things
+// a stream whose parent-provided handle is a file or pipe was redirected by the
+// parent (`> out.txt`, `| more`) and must keep receiving CRT output even after
+// we attach to a console for logging
+static bool IsFileOrPipe(HANDLE h) {
+    if (h == nullptr || h == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    DWORD fileType = GetFileType(h);
+    return fileType == FILE_TYPE_DISK || fileType == FILE_TYPE_PIPE;
+}
+
+static void RedirectStdioToConsole(bool redirectStdin = false) {
+    FILE* con{nullptr};
+    if (!IsFileOrPipe(gOriginalStdout)) {
+        freopen_s(&con, "CONOUT$", "w", stdout);
+        setvbuf(stdout, nullptr, _IONBF, 0);
+    }
+    if (!IsFileOrPipe(gOriginalStderr)) {
+        freopen_s(&con, "CONOUT$", "w", stderr);
+        setvbuf(stderr, nullptr, _IONBF, 0);
+    }
+    if (redirectStdin) {
+        freopen_s(&con, "CONIN$", "r", stdin);
+        setvbuf(stdin, nullptr, _IONBF, 0);
+    }
+}
+
+// Attaches stdio to the parent's console; with allocIfNone, creates a console
+// window when there is no parent console. Returns true when a new one was made.
+static bool InitConsole(bool allocIfNone) {
+    InitConsoleState();
+    if (gConsoleState == ConsoleState::AllocatedNew) {
+        return true;
+    }
+    if (gConsoleState == ConsoleState::AttachedToParent || StdoutRedirected()) {
+        return false;
+    }
+    if (gConsoleState != ConsoleState::NoConsole) {
+        return false;
+    }
+
+    if (AttachConsole(ATTACH_PARENT_PROCESS)) {
+        gConsoleState = ConsoleState::AttachedToParent;
+        RedirectStdioToConsole(true);
+        return false;
+    }
+    if (!allocIfNone) {
+        return false;
+    }
+
+    AllocConsole();
+    gConsoleState = ConsoleState::AllocatedNew;
+    CONSOLE_SCREEN_BUFFER_INFO coninfo;
+    GetConsoleScreenBufferInfo(GetStdHandle(STD_OUTPUT_HANDLE), &coninfo);
+    coninfo.dwSize.Y = 500;
+    SetConsoleScreenBufferSize(GetStdHandle(STD_OUTPUT_HANDLE), coninfo.dwSize);
+    RedirectStdioToConsole(true);
+    return true;
+}
+
+// true if stdio now goes to a console (the parent's, one we made, or a pipe)
+bool RedirectIOToExistingConsole() {
+    InitConsole(false);
+    return gConsoleState != ConsoleState::NoConsole || StdoutRedirected();
+}
+
+// returns true if had to allocate new console (i.e. show console window)
+// false if redirected to existing console, which means it was launched from a shell
+bool RedirectIOToConsole() {
+    return InitConsole(true);
+}
+
+static void SendEnterToParentConsole(HWND foregroundWnd) {
+    if (foregroundWnd && IsWindow(foregroundWnd)) {
+        SetForegroundWindow(foregroundWnd);
+    }
+    INPUT inputs[2] = {};
+    inputs[0].type = INPUT_KEYBOARD;
+    inputs[0].ki.wVk = VK_RETURN;
+    inputs[1].type = INPUT_KEYBOARD;
+    inputs[1].ki.wVk = VK_RETURN;
+    inputs[1].ki.dwFlags = KEYEVENTF_KEYUP;
+    SendInput(2, inputs, sizeof(INPUT));
+}
+
+void HandleRedirectedConsoleOnShutdown() {
+    InitConsoleState();
+    if (gConsoleState == ConsoleState::AllocatedNew) {
+        system("pause");
+    } else if (gConsoleState == ConsoleState::AttachedToParent) {
+        SendEnterToParentConsole(nullptr);
+    }
+}
+
+void LogConsole(Str s) {
+    if (s.len <= 0) {
+        return;
+    }
+
+    InitConsoleState();
+    if (StdoutRedirected()) {
+        if (gOriginalStdout != INVALID_HANDLE_VALUE) {
+            DWORD written;
+            // Don't call logf() on failure: LogConsole() is invoked from log()
+            // and would recurse infinitely on a broken stdout pipe.
+            WriteFile(gOriginalStdout, s.s, s.len, &written, nullptr);
+        }
+        return;
+    }
+
+    // passive by design: write only to a console that already exists (inherited
+    // or explicitly set up via RedirectIOToConsole / RedirectIOToExistingConsole).
+    // never attach to the parent console or allocate one here: logging from a GUI
+    // process launched by a script would spray log lines over the terminal of
+    // whatever shell happens to be the ancestor
+    HANDLE hConsole = GetStdHandle(STD_OUTPUT_HANDLE);
+    if (hConsole == nullptr || hConsole == INVALID_HANDLE_VALUE) {
+        return;
+    }
+    DWORD written;
+    // fails harmlessly if the handle is not a console (e.g. a pipe we chose not to write to)
+    WriteConsoleA(hConsole, s.s, s.len, &written, nullptr);
+}
+
+//--- registry
+
+bool gLogRegistryCalls = false;
+
+// return true if a given registry key (path) exists
+bool RegKeyExists(HKEY keySub, Str keyName) {
+    HKEY hKey;
+    WCHAR* keyNameW = CWStrTemp(keyName);
+    LONG res = RegOpenKeyW(keySub, keyNameW, &hKey);
+    if (ERROR_SUCCESS == res) {
+        RegCloseKey(hKey);
+        return true;
+    }
+
+    // return true for key that exists even if it's not
+    // accessible by us
+    return ERROR_ACCESS_DENIED == res;
+}
+
+TempStr ReadRegStrTemp(HKEY keySub, Str keyName, Str valName) {
+    if (!keySub) {
+        return {};
+    }
+    WCHAR* keyNameW = CWStrTemp(keyName);
+    WCHAR* valNameW = CWStrTemp(valName);
+    WStr val;
+    REGSAM access = KEY_READ;
+    HKEY hKey;
+TryAgainWOW64:
+    LONG res = RegOpenKeyEx(keySub, keyNameW, 0, access, &hKey);
+    if (ERROR_SUCCESS == res) {
+        DWORD valLen = 0;
+        DWORD valType = 0;
+        res = RegQueryValueEx(hKey, valNameW, nullptr, &valType, nullptr, &valLen);
+        if (ERROR_SUCCESS == res && (valType == REG_SZ || valType == REG_EXPAND_SZ)) {
+            int cch = (int)(valLen / sizeof(WCHAR));
+            WCHAR* buf = AllocArrayTemp<WCHAR>(cch + 1);
+            res = RegQueryValueEx(hKey, valNameW, nullptr, &valType, (LPBYTE)buf, &valLen);
+            if (ERROR_SUCCESS == res) {
+                int gotCch = (int)(valLen / sizeof(WCHAR));
+                while (gotCch > 0 && buf[gotCch - 1] == 0) {
+                    gotCch--;
+                }
+                val = WStr(buf, gotCch);
+            }
+        } else if (ERROR_SUCCESS == res) {
+            res = ERROR_INVALID_DATATYPE;
+        }
+        RegCloseKey(hKey);
+    }
+    if (ERROR_FILE_NOT_FOUND == res && HKEY_LOCAL_MACHINE == keySub && KEY_READ == access) {
+// try the (non-)64-bit key as well, as HKLM\Software is not shared between 32-bit and
+// 64-bit applications per http://msdn.microsoft.com/en-us/library/aa384253(v=vs.85).aspx
+#ifdef _WIN64
+        access = KEY_READ | KEY_WOW64_32KEY;
+#else
+        access = KEY_READ | KEY_WOW64_64KEY;
+#endif
+        goto TryAgainWOW64;
+    }
+    return ToUtf8Temp(val);
+}
+
+TempStr LoggedReadRegStrTemp(HKEY keySub, Str keyName, Str valName) {
+    auto res = ReadRegStrTemp(keySub, keyName, valName);
+    if (!gLogRegistryCalls) {
+        return res;
+    }
+    logf("ReadRegStrTemp(%s, %s, %s) => '%s'\n", RegKeyNameTemp(keySub), keyName, valName, res);
+    return res;
+}
+
+TempStr ReadRegStr2Temp(Str keyName, Str valName) {
+    TempStr res = ReadRegStrTemp(HKEY_LOCAL_MACHINE, keyName, valName);
+    if (len(res) == 0) {
+        res = ReadRegStrTemp(HKEY_CURRENT_USER, keyName, valName);
+    }
+    return res;
+}
+
+TempStr LoggedReadRegStr2Temp(Str keyName, Str valName) {
+    TempStr res = LoggedReadRegStrTemp(HKEY_LOCAL_MACHINE, keyName, valName);
+    if (len(res) == 0) {
+        res = LoggedReadRegStrTemp(HKEY_CURRENT_USER, keyName, valName);
+    }
+    return res;
+}
+
+// the Logged* registry writers do the plain call and log it when enabled
+static void LogRegCall(bool ok, LSTATUS err, TempStr call) {
+    if (!gLogRegistryCalls) {
+        return;
+    }
+    logf("%s => %s\n", call, ok ? StrL("ok") : StrL("failed"));
+    if (!ok) {
+        LogLastError((DWORD)err);
+    }
+}
+
+static LSTATUS WriteRegStrStatus(HKEY keySub, Str keyName, Str valName, Str value) {
+    WCHAR* keyNameW = CWStrTemp(keyName);
+    WCHAR* valNameW = CWStrTemp(valName);
+    int cch;
+    WCHAR* valueW = CWStrTemp(value, cch);
+    DWORD cbData = (DWORD)(cch + 1) * sizeof(WCHAR);
+    return SHSetValueW(keySub, keyNameW, valNameW, REG_SZ, (const void*)valueW, cbData);
+}
+
+bool WriteRegStr(HKEY keySub, Str keyName, Str valName, Str value) {
+    return ERROR_SUCCESS == WriteRegStrStatus(keySub, keyName, valName, value);
+}
+
+bool LoggedWriteRegStr(HKEY keySub, Str keyName, Str valName, Str value) {
+    LSTATUS res = WriteRegStrStatus(keySub, keyName, valName, value);
+    bool ok = ERROR_SUCCESS == res;
+    LogRegCall(ok, res, fmt("WriteRegStr(%s, %s, %s, %s)", RegKeyNameTemp(keySub), keyName, valName, value));
+    return ok;
+}
+
+bool ReadRegDWORD(HKEY keySub, Str keyName, Str valName, DWORD& value) {
+    WCHAR* keyNameW = CWStrTemp(keyName);
+    WCHAR* valNameW = CWStrTemp(valName);
+    DWORD size = sizeof(DWORD);
+    LSTATUS res = SHGetValue(keySub, keyNameW, valNameW, nullptr, &value, &size);
+    return ERROR_SUCCESS == res && sizeof(DWORD) == size;
+}
+
+bool WriteRegDWORD(HKEY keySub, Str keyName, Str valName, DWORD value) {
+    WCHAR* keyNameW = CWStrTemp(keyName);
+    WCHAR* valNameW = CWStrTemp(valName);
+    return ERROR_SUCCESS == SHSetValueW(keySub, keyNameW, valNameW, REG_DWORD, &value, sizeof(value));
+}
+
+bool CreateRegKey(HKEY keySub, Str keyName) {
+    WCHAR* keyNameW = CWStrTemp(keyName);
+    HKEY hKey;
+    LSTATUS res = RegCreateKeyExW(keySub, keyNameW, 0, nullptr, 0, KEY_WRITE, nullptr, &hKey, nullptr);
+    if (res != ERROR_SUCCESS) {
+        return false;
+    }
+    RegCloseKey(hKey);
+    return true;
+}
+
+TempStr RegKeyNameTemp(HKEY key) {
+    if (key == HKEY_LOCAL_MACHINE) {
+        return StrL("HKEY_LOCAL_MACHINE");
+    }
+    if (key == HKEY_CURRENT_USER) {
+        return StrL("HKEY_CURRENT_USER");
+    }
+    if (key == HKEY_CLASSES_ROOT) {
+        return StrL("HKEY_CLASSES_ROOT");
+    }
+    return StrL("RegKeyName: unknown key");
+}
+
+// Open a registry key's DACL so we can delete protected uninstall/keys.
+// Uses an explicit Everyone FULL_CONTROL ACL (not a NULL DACL, which CodeQL flags).
+static void ResetRegKeyAcl(HKEY hkey, Str keyName) {
+    WCHAR* keyNameW = CWStrTemp(keyName);
+    HKEY hKey;
+    LONG res = RegOpenKeyEx(hkey, keyNameW, 0, WRITE_DAC, &hKey);
+    if (ERROR_SUCCESS != res) {
+        return;
+    }
+
+    PSID everyoneSid = nullptr;
+    PACL dacl = nullptr;
+    SID_IDENTIFIER_AUTHORITY worldAuth = SECURITY_WORLD_SID_AUTHORITY;
+    if (!AllocateAndInitializeSid(&worldAuth, 1, SECURITY_WORLD_RID, 0, 0, 0, 0, 0, 0, 0, &everyoneSid)) {
+        RegCloseKey(hKey);
+        return;
+    }
+
+    EXPLICIT_ACCESSW ea{};
+    ea.grfAccessPermissions = KEY_ALL_ACCESS;
+    ea.grfAccessMode = SET_ACCESS;
+    ea.grfInheritance = SUB_CONTAINERS_AND_OBJECTS_INHERIT;
+    ea.Trustee.TrusteeForm = TRUSTEE_IS_SID;
+    ea.Trustee.TrusteeType = TRUSTEE_IS_WELL_KNOWN_GROUP;
+    ea.Trustee.ptstrName = (LPWSTR)everyoneSid;
+
+    if (SetEntriesInAclW(1, &ea, nullptr, &dacl) != ERROR_SUCCESS) {
+        FreeSid(everyoneSid);
+        RegCloseKey(hKey);
+        return;
+    }
+
+    SECURITY_DESCRIPTOR secdesc;
+    InitializeSecurityDescriptor(&secdesc, SECURITY_DESCRIPTOR_REVISION);
+    SetSecurityDescriptorDacl(&secdesc, TRUE, dacl, FALSE);
+    RegSetKeySecurity(hKey, DACL_SECURITY_INFORMATION, &secdesc);
+
+    LocalFree(dacl);
+    FreeSid(everyoneSid);
+    RegCloseKey(hKey);
+}
+
+static LSTATUS DeleteRegKeyStatus(HKEY keySub, Str keyName, bool resetACLFirst) {
+    if (resetACLFirst) {
+        ResetRegKeyAcl(keySub, keyName);
+    }
+    WCHAR* keyNameW = CWStrTemp(keyName);
+    return SHDeleteKeyW(keySub, keyNameW);
+}
+
+bool DeleteRegKey(HKEY keySub, Str keyName, bool resetACLFirst) {
+    LSTATUS res = DeleteRegKeyStatus(keySub, keyName, resetACLFirst);
+    return ERROR_SUCCESS == res || ERROR_FILE_NOT_FOUND == res;
+}
+
+bool LoggedDeleteRegKey(HKEY keySub, Str keyName, bool resetACLFirst) {
+    LSTATUS res = DeleteRegKeyStatus(keySub, keyName, resetACLFirst);
+    bool ok = ERROR_SUCCESS == res || ERROR_FILE_NOT_FOUND == res;
+    LogRegCall(ok, res, fmt("DeleteRegKey(%s, %s, %d)", RegKeyNameTemp(keySub), keyName, resetACLFirst));
+    return ok;
+}
+
+static LSTATUS DeleteRegValueStatus(HKEY keySub, Str keyName, Str val) {
+    WCHAR* keyNameW = CWStrTemp(keyName);
+    WCHAR* valW = CWStrTemp(val);
+    return SHDeleteValueW(keySub, keyNameW, valW);
+}
+
+bool DeleteRegValue(HKEY keySub, Str keyName, Str val) {
+    LSTATUS res = DeleteRegValueStatus(keySub, keyName, val);
+    return ERROR_SUCCESS == res || ERROR_FILE_NOT_FOUND == res;
+}
+
+bool LoggedDeleteRegValue(HKEY keySub, Str keyName, Str val) {
+    LSTATUS res = DeleteRegValueStatus(keySub, keyName, val);
+    bool ok = ERROR_SUCCESS == res || ERROR_FILE_NOT_FOUND == res;
+    LogRegCall(ok, res, fmt("DeleteRegValue(%s, %s, %s)", RegKeyNameTemp(keySub), keyName, val));
+    return ok;
+}
+
+//--- COM / streams / DDE / DLL servers
+
+IStream* CreateStreamFromData(const Str& d) {
+    // d is binary bytes; formats like JP2/JXL/TGA legitimately start with a 0 byte
+    if (len(d) == 0) {
+        return nullptr;
+    }
+
+    const void* data = (u8*)d.s;
+    size_t dataLen = (size_t)d.len;
+    AutoReleaseComPtr<IStream> stream;
+    if (FAILED(CreateStreamOnHGlobal(nullptr, TRUE, &stream))) {
+        return nullptr;
+    }
+
+    ULONG n;
+    if (FAILED(stream->Write(data, (ULONG)dataLen, &n)) || n != dataLen) {
+        return nullptr;
+    }
+
+    LARGE_INTEGER zero{};
+    stream->Seek(zero, STREAM_SEEK_SET, nullptr);
+
+    stream->AddRef();
+    return stream;
+}
+
+Str ReadIStream(IStream* stream) {
+    if (!stream) {
+        return {};
+    }
+
+    STATSTG stat;
+    HRESULT res = stream->Stat(&stat, STATFLAG_NONAME);
+    if (FAILED(res)) {
+        return {};
+    }
+    if (stat.cbSize.QuadPart > INT_MAX - sizeof(WCHAR)) {
+        return {};
+    }
+
+    int n = (int)stat.cbSize.QuadPart;
+    char* d = AllocArray<char>(n + sizeofi(WCHAR));
+    if (!d) {
+        return {};
+    }
+
+    LARGE_INTEGER zero{};
+    res = stream->Seek(zero, STREAM_SEEK_SET, nullptr);
+    if (FAILED(res)) {
+        free(d);
+        return {};
+    }
+
+    int total = 0;
+    while (total < n) {
+        ULONG read = 0;
+        ULONG toRead = (ULONG)(n - total);
+        res = stream->Read(d + total, toRead, &read);
+        if (FAILED(res) || read == 0) {
+            free(d);
+            return {};
+        }
+        total += (int)read;
+    }
+    d[n] = 0;
+    d[n + 1] = 0;
+    return Str(d, n);
+}
+
+void VariantInitBstr(VARIANT& urlVar, WStr s) {
+    VariantInit(&urlVar);
+    urlVar.vt = VT_BSTR;
+    urlVar.bstrVal = SysAllocStringLen(s.s, s.len);
+}
+
+// Process-wide COM activation filter (Windows 8+) that fails the creation of
+// blocked classes. Used to keep crashing third-party shell extensions, which
+// the file dialogs load into our process on threads of their own, out of it.
+// A class object registered with CoRegisterClassObject doesn't do it: that
+// only applies in the apartment that registered it.
+static CLSID gBlockedComClasses[16];
+static AtomicInt gBlockedComClassesCount = 0;
+
+class BlockingActivationFilter : public IActivationFilter {
+  public:
+    STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
+        if (!ppv) {
+            return E_POINTER;
+        }
+        *ppv = nullptr;
+        if (riid == IID_IUnknown || riid == __uuidof(IActivationFilter)) {
+            *ppv = static_cast<IActivationFilter*>(this);
+            return S_OK;
+        }
+        return E_NOINTERFACE;
+    }
+    // lives until the process exits
+    ULONG STDMETHODCALLTYPE AddRef() override { return 2; }
+    ULONG STDMETHODCALLTYPE Release() override { return 1; }
+
+    STDMETHODIMP HandleActivation(DWORD, REFCLSID clsid, CLSID* replacementClsid) override {
+        *replacementClsid = clsid;
+        int n = AtomicIntGet(&gBlockedComClassesCount);
+        for (int i = 0; i < n; i++) {
+            if (IsEqualCLSID(clsid, gBlockedComClasses[i])) {
+                return E_ACCESSDENIED;
+            }
+        }
+        return S_OK;
+    }
+};
+
+typedef HRESULT(WINAPI* CoRegisterActivationFilterProc)(IActivationFilter*);
+
+// must be called on the ui thread
+bool BlockComClass(const CLSID& clsid) {
+    static BlockingActivationFilter gFilter;
+    static bool gFilterRegistered = false;
+    if (!gFilterRegistered) {
+        HMODULE dll = GetModuleHandleW(L"ole32.dll");
+        auto proc = dll ? (CoRegisterActivationFilterProc)GetProcAddress(dll, "CoRegisterActivationFilter") : nullptr;
+        if (!proc) {
+            // Windows 7
+            log(StrL("BlockComClass: no CoRegisterActivationFilter\n"));
+            return false;
+        }
+        HRESULT hr = proc(&gFilter);
+        if (FAILED(hr)) {
+            logf("BlockComClass: CoRegisterActivationFilter failed with 0x%08x\n", (uint)hr);
+            return false;
+        }
+        gFilterRegistered = true;
+    }
+    int n = AtomicIntGet(&gBlockedComClassesCount);
+    for (int i = 0; i < n; i++) {
+        if (IsEqualCLSID(clsid, gBlockedComClasses[i])) {
+            return true;
+        }
+    }
+    if (n >= dimofi(gBlockedComClasses)) {
+        return false;
+    }
+    // written before the count that makes it visible to the filter
+    gBlockedComClasses[n] = clsid;
+    AtomicIntSet(&gBlockedComClassesCount, n + 1);
+    return true;
+}
+
+static HDDEDATA CALLBACK DdeCallback(UINT /*type*/, UINT /*fmt*/, HCONV /*hconv*/, HSZ /*hsz1*/, HSZ /*hsz2*/,
+                                     HDDEDATA /*hdata*/, ULONG_PTR /*data1*/, ULONG_PTR /*data2*/) {
+    return nullptr;
+}
+
+bool DDEExecute(WStr server, WStr topic, WStr command) {
+    DWORD inst = 0;
+    HSZ hszServer = nullptr, hszTopic = nullptr;
+    HCONV hconv = nullptr;
+    bool ok = false;
+    uint result = 0;
+    DWORD cbLen = 0;
+    HDDEDATA answer;
+
+    ReportIf(command.len >= INT_MAX - 1);
+    if (command.len >= INT_MAX - 1) {
+        return false;
+    }
+
+    result = DdeInitializeW(&inst, DdeCallback, APPCMD_CLIENTONLY, 0);
+    if (result != DMLERR_NO_ERROR) {
+        return false;
+    }
+
+    hszServer = DdeCreateStringHandleW(inst, CWStrTemp(server), CP_WINNEUTRAL);
+    if (!hszServer) {
+        goto Exit;
+    }
+    hszTopic = DdeCreateStringHandleW(inst, CWStrTemp(topic), CP_WINNEUTRAL);
+    if (!hszTopic) {
+        goto Exit;
+    }
+    hconv = DdeConnect(inst, hszServer, hszTopic, nullptr);
+    if (!hconv) {
+        goto Exit;
+    }
+
+    cbLen = ((DWORD)command.len + 1) * sizeof(WCHAR);
+    answer = DdeClientTransaction((BYTE*)CWStrTemp(command), cbLen, hconv, nullptr, CF_UNICODETEXT, XTYP_EXECUTE, 10000,
+                                  nullptr);
+    if (answer) {
+        DdeFreeDataHandle(answer);
+        ok = true;
+    }
+
+Exit:
+    if (hconv) {
+        DdeDisconnect(hconv);
+    }
+    if (hszTopic) {
+        DdeFreeStringHandle(inst, hszTopic);
+    }
+    if (hszServer) {
+        DdeFreeStringHandle(inst, hszServer);
+    }
+    DdeUninitialize(inst);
+
+    return ok;
+}
+
+/* adapted from http://blogs.msdn.com/oldnewthing/archive/2004/09/20/231739.aspx */
+
+HRESULT CLSIDFromString(Str lpsz, LPCLSID pclsid) {
+    WCHAR* ws = CWStrTemp(lpsz);
+    return CLSIDFromString(ws, pclsid);
+}
+
+// roots of all logical drives: "C:\", "D:\", ...
+void ListDriveRoots(StrVec& out) {
+    char root[] = "A:\\";
+    for (DWORD mask = GetLogicalDrives(); mask; mask >>= 1) {
+        if (mask & 1) {
+            out.Append(Str(root, 3));
+        }
+        root[0]++;
+    }
+}
+
+// Explorer's Quick access (pinned and frequent folders, recent files) as
+// file-system paths, in Explorer's order. Slow: the shell resolves every
+// entry, so callers cache the result. Needs COM initialized on this thread.
+bool ListShellQuickAccess(StrVec& dirsOut, StrVec& filesOut) {
+    const WCHAR* kQuickAccess = L"shell:::{679f85cb-0220-4080-b29b-5540cc05aab6}";
+    AutoReleaseComPtr<IShellItem> folder;
+    HRESULT hr = SHCreateItemFromParsingName(kQuickAccess, nullptr, IID_PPV_ARGS(&folder));
+    if (FAILED(hr)) {
+        return false;
+    }
+    AutoReleaseComPtr<IEnumShellItems> items;
+    hr = folder->BindToHandler(nullptr, BHID_EnumItems, IID_PPV_ARGS(&items));
+    if (FAILED(hr)) {
+        return false;
+    }
+    for (;;) {
+        IShellItem* item = nullptr;
+        if (items->Next(1, &item, nullptr) != S_OK || !item) {
+            break;
+        }
+        AutoReleaseComPtr<IShellItem> rel(item);
+        WCHAR* pathW = nullptr;
+        // virtual entries (libraries, network locations) have no path: skip
+        if (FAILED(item->GetDisplayName(SIGDN_FILESYSPATH, &pathW)) || !pathW) {
+            continue;
+        }
+        SFGAOF attrs = 0;
+        item->GetAttributes(SFGAO_FOLDER, &attrs);
+        StrVec& out = (attrs & SFGAO_FOLDER) ? dirsOut : filesOut;
+        out.Append(ToUtf8Temp(WStr(pathW)));
+        CoTaskMemFree(pathW);
+    }
+    return true;
+}
+
+//--- resources / instance / common controls
+
+// http://blogs.msdn.com/b/oldnewthing/archive/2004/10/25/247180.aspx
+EXTERN_C IMAGE_DOS_HEADER __ImageBase;
+
+// A convenient way to grab the same value as HINSTANCE passed to WinMain
+HINSTANCE GetInstance() {
+    return (HINSTANCE)&__ImageBase;
+}
+
+Size ButtonGetIdealSize(HWND hwnd) {
+    // adjust to real size and position to the right
+    SIZE s{};
+    Button_GetIdealSize(hwnd, &s);
+    // add padding
+    int xPadding = DpiScale(8 * 2);
+    int yPadding = DpiScale(2 * 2);
+    s.cx += xPadding;
+    s.cy += yPadding;
+    Size res = {s.cx, s.cy};
+    return res;
+}
+
+constexpr int kResourceNotFound = -1;
+
+// mod: the module holding the resource, the process exe when null
+bool LockDataResource(int resId, LoadedDataResource* res, HMODULE mod) {
+    if (res->dataSize != 0) {
+        return res->dataSize != kResourceNotFound;
+    }
+
+    HMODULE h = mod ? mod : GetModuleHandleW(nullptr);
+    WCHAR* name = MAKEINTRESOURCEW(resId);
+    HRSRC resSrc = FindResourceW(h, name, RT_RCDATA);
+    if (!resSrc) {
+        res->dataSize = kResourceNotFound;
+        return false;
+    }
+    HGLOBAL hres = LoadResource(h, resSrc);
+    if (!hres) {
+        res->dataSize = kResourceNotFound;
+        return false;
+    }
+    res->data = (const u8*)LockResource(hres);
+    res->dataSize = (int)SizeofResource(h, resSrc);
+    return true;
+}
+
+bool IsValidDelayType(int type) {
+    return type == TTDT_AUTOPOP || type == TTDT_INITIAL || type == TTDT_RESHOW || type == TTDT_AUTOMATIC;
+}
+
+void InitAllCommonControls() {
+    INITCOMMONCONTROLSEX cex{};
+    cex.dwSize = sizeof(INITCOMMONCONTROLSEX);
+    cex.dwICC = ICC_WIN95_CLASSES | ICC_DATE_CLASSES | ICC_USEREX_CLASSES | ICC_COOL_CLASSES;
+    InitCommonControlsEx(&cex);
+}
+
+void FillWndClassEx(WNDCLASSEX& wcex, WStr clsName, WNDPROC wndproc) {
+    ZeroMemory(&wcex, sizeof(WNDCLASSEX));
+    wcex.cbSize = sizeof(WNDCLASSEX);
+    wcex.style = CS_HREDRAW | CS_VREDRAW;
+    wcex.hInstance = GetModuleHandle(nullptr);
+    wcex.hCursor = GetCachedCursor(IDC_ARROW);
+    wcex.lpszClassName = clsName.s;
+    wcex.lpfnWndProc = wndproc;
+}
+
+//--- HGLOBAL / atoms
+
+TempStr HGLOBALToStrTemp(HGLOBAL h, bool isUnicode) {
+    void* mem = GlobalLock(h);
+    if (!mem) {
+        return {};
+    }
+
+    // bounded by the allocation: a DDE client's buffer may lack the NUL
+    size_t size = GlobalSize(h);
+    TempStr res;
+    if (isUnicode) {
+        WCHAR* ws = (WCHAR*)mem;
+        res = ToUtf8Temp(WStr(ws, (int)wcsnlen(ws, size / sizeof(WCHAR))));
+    } else {
+        char* s = (char*)mem;
+        res = str::DupTemp(Str(s, (int)strnlen(s, size)));
+    }
+    GlobalUnlock(h);
+    return res;
+}
+
+HGLOBAL MemToHGLOBAL(void* src, int n, UINT flags) {
+    HGLOBAL h = GlobalAlloc(flags, n);
+    if (!h) {
+        return nullptr;
+    }
+    void* d = GlobalLock(h);
+    if (!d) {
+        GlobalFree(h);
+        return nullptr;
+    }
+    memcpy(d, src, n);
+    GlobalUnlock(h);
+    return h;
+}
+
+TempStr AtomToStrTemp(ATOM a) {
+    WCHAR buf[1024];
+    UINT cch = GlobalGetAtomNameW(a, buf, dimofi(buf));
+    if (cch == 0) {
+        return {};
+    }
+    return ToUtf8Temp(WStr(buf, (int)cch));
+}
+
+//--- misc
+
+uint GuessTextCodepage(Str data, uint defVal) {
+    // MLang is COM: without COM on this thread (a load thread, ng's cli) it
+    // can't be created and every legacy encoding was read as the ANSI codepage.
+    // Declared first, so it's uninitialized after pMLang is released.
+    AutoCoUninitialize com;
+    // try to guess the codepage
+    AutoReleaseComPtr<IMultiLanguage2> pMLang;
+    if (!pMLang.Create(CLSID_CMultiLanguage)) {
+        return defVal;
+    }
+
+    int ilen = std::min(data.len, INT_MAX);
+    int count = 1;
+    DetectEncodingInfo info{};
+    HRESULT hr = pMLang->DetectInputCodepage(MLDETECTCP_NONE, CP_ACP, data.s, &ilen, &info, &count);
+    if (FAILED(hr) || count != 1) {
+        return defVal;
+    }
+    return info.nCodePage;
+}
+
+TempStr NormalizeString(Str strA, int /* NORM_FORM */ form) {
+    TempWStr str = ToWStrTemp(strA);
+    // ::NormalizeString is Win32 (normaliz.dll); this function is our UTF-8 wrapper
+    int sizeEst = ::NormalizeString((NORM_FORM)form, str.s, str.len, nullptr, 0);
+    if (sizeEst <= 0) {
+        return {};
+    }
+    // according to MSDN the estimate may be off somewhat:
+    // http://msdn.microsoft.com/en-us/library/windows/desktop/dd319093(v=vs.85).aspx
+    sizeEst = sizeEst * 2;
+    WCHAR* res = AllocArrayTemp<WCHAR>(sizeEst);
+    sizeEst = ::NormalizeString((NORM_FORM)form, str.s, str.len, res, sizeEst);
+    if (sizeEst <= 0) {
+        return {};
+    }
+    return ToUtf8Temp(WStr(res, sizeEst));
+}
+
+// Get the name of default printer or nullptr if not exists.
+TempStr GetDefaultPrinterNameTemp() {
+    WCHAR buf[512] = {};
+    DWORD bufSize = dimof(buf);
+    if (GetDefaultPrinter(buf, &bufSize)) {
+        return ToUtf8Temp(buf);
+    }
+    return {};
+}
+
+// Some 3rd-party DLLs loaded into our process (e.g. ffmpeg-based WIC codecs
+// like CopyTrans HEIC, printer drivers, shell extensions) unmask floating-point
+// exceptions in the per-thread FPU/MXCSR control word and don't restore it.
+// We (and mupdf) rely on the default environment where FP exceptions are masked
+// e.g. comparing against NaN must not trap (EXCEPTION_FLT_INVALID_OPERATION).
+// Call this after code paths that might run such DLLs.
+void MaskFpExceptions() {
+    _clearfp();
+    uint unused;
+    _controlfp_s(&unused, _MCW_EM, _MCW_EM);
+}
+
+void DeferWinPosHelper::SetWindowPos(HWND hWnd, HWND hWndInsertAfter, int x, int y, int cx, int cy, uint uFlags) {
+    hdwp = ::DeferWindowPos(hdwp, hWnd, hWndInsertAfter, x, y, cx, cy, uFlags);
+}
+
+void DeferWinPosHelper::SetWindowPos(HWND hwnd, const Rect rc) {
+    uint flags = SWP_NOZORDER;
+    hdwp = ::DeferWindowPos(hdwp, hwnd, nullptr, rc.x, rc.y, rc.dx, rc.dy, flags);
+}
+
+LARGE_INTEGER TimeNow() {
+    LARGE_INTEGER now;
+    QueryPerformanceCounter(&now);
+    return now;
+}
+
+void DeferWinPosHelper::MoveWindow(HWND hWnd, int x, int y, int cx, int cy, BOOL bRepaint) {
+    uint uFlags = SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOZORDER;
+    if (!bRepaint) {
+        uFlags |= SWP_NOREDRAW;
+    }
+    this->SetWindowPos(hWnd, nullptr, x, y, cx, cy, uFlags);
+}
+
+// Build id of a PE file: the CodeView PDB GUID and age (what symbol servers key
+// on, new on every link), or timestamp and image size without a debug directory.
+// Maps the file and touches only its headers, unlike hashing the whole exe.
+static TempStr PeBuildIdFromImage(const u8* d, size_t size) {
+    auto in = [&](size_t off, size_t n) { return off <= size && n <= size - off; };
+    if (!in(0, sizeof(IMAGE_DOS_HEADER))) {
+        return {};
+    }
+    auto dos = (const IMAGE_DOS_HEADER*)d;
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE) {
+        return {};
+    }
+    size_t ntOff = (size_t)dos->e_lfanew;
+    size_t fileHdrOff = ntOff + sizeof(DWORD);
+    size_t optOff = fileHdrOff + sizeof(IMAGE_FILE_HEADER);
+    if (!in(ntOff, sizeof(DWORD)) || *(const DWORD*)(d + ntOff) != IMAGE_NT_SIGNATURE || !in(optOff, sizeof(WORD))) {
+        return {};
+    }
+    auto fh = (const IMAGE_FILE_HEADER*)(d + fileHdrOff);
+    if (!in(optOff, fh->SizeOfOptionalHeader)) {
+        return {};
+    }
+
+    const IMAGE_DATA_DIRECTORY* dirs;
+    DWORD nDirs;
+    DWORD sizeOfImage;
+    WORD magic = *(const WORD*)(d + optOff);
+    if (magic == IMAGE_NT_OPTIONAL_HDR64_MAGIC && fh->SizeOfOptionalHeader >= sizeof(IMAGE_OPTIONAL_HEADER64)) {
+        auto o = (const IMAGE_OPTIONAL_HEADER64*)(d + optOff);
+        dirs = o->DataDirectory;
+        nDirs = o->NumberOfRvaAndSizes;
+        sizeOfImage = o->SizeOfImage;
+    } else if (magic == IMAGE_NT_OPTIONAL_HDR32_MAGIC && fh->SizeOfOptionalHeader >= sizeof(IMAGE_OPTIONAL_HEADER32)) {
+        auto o = (const IMAGE_OPTIONAL_HEADER32*)(d + optOff);
+        dirs = o->DataDirectory;
+        nDirs = o->NumberOfRvaAndSizes;
+        sizeOfImage = o->SizeOfImage;
+    } else {
+        return {};
+    }
+    TempStr res = fmt("%08x%08x", (u32)fh->TimeDateStamp, (u32)sizeOfImage);
+    if (nDirs <= IMAGE_DIRECTORY_ENTRY_DEBUG) {
+        return res;
+    }
+
+    // the debug directory is given as an RVA: locate its section for the file offset
+    IMAGE_DATA_DIRECTORY dbg = dirs[IMAGE_DIRECTORY_ENTRY_DEBUG];
+    size_t secOff = optOff + fh->SizeOfOptionalHeader;
+    if (!in(secOff, (size_t)fh->NumberOfSections * sizeof(IMAGE_SECTION_HEADER))) {
+        return res;
+    }
+    auto secs = (const IMAGE_SECTION_HEADER*)(d + secOff);
+    size_t dbgOff = 0;
+    for (int i = 0; i < fh->NumberOfSections; i++) {
+        const IMAGE_SECTION_HEADER& s = secs[i];
+        if (dbg.VirtualAddress >= s.VirtualAddress && dbg.VirtualAddress < s.VirtualAddress + s.SizeOfRawData) {
+            dbgOff = (size_t)dbg.VirtualAddress - s.VirtualAddress + s.PointerToRawData;
+            break;
+        }
+    }
+    if (dbgOff == 0 || !in(dbgOff, dbg.Size)) {
+        return res;
+    }
+
+    struct CvRsds {
+        DWORD sig;
+        GUID guid;
+        DWORD age;
+    };
+    constexpr DWORD kRsdsSig = 0x53445352; // "RSDS"
+    auto entries = (const IMAGE_DEBUG_DIRECTORY*)(d + dbgOff);
+    int nEntries = (int)(dbg.Size / sizeof(IMAGE_DEBUG_DIRECTORY));
+    for (int i = 0; i < nEntries; i++) {
+        const IMAGE_DEBUG_DIRECTORY& e = entries[i];
+        if (e.Type != IMAGE_DEBUG_TYPE_CODEVIEW || !in(e.PointerToRawData, sizeof(CvRsds))) {
+            continue;
+        }
+        auto cv = (const CvRsds*)(d + e.PointerToRawData);
+        if (cv->sig != kRsdsSig) {
+            continue;
+        }
+        char hex[33];
+        auto g = (const u8*)&cv->guid;
+        for (int k = 0; k < 16; k++) {
+            sprintf_s(hex + 2 * k, 3, "%02x", g[k]);
+        }
+        return fmt("%s%x", Str(hex), (u32)cv->age);
+    }
+    return res;
+}
+
+TempStr GetPeBuildIdTemp(Str path) {
+    file::Mapping m;
+    if (!file::MemoryMap(path, &m)) {
+        return {};
+    }
+    TempStr res = PeBuildIdFromImage(m.data, (size_t)m.size);
+    file::MemoryUnmap(&m);
+    return res;
+}
+
+#endif

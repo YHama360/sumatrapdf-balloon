@@ -1,0 +1,1341 @@
+/* Copyright 2026 the SumatraPDF project authors (see AUTHORS file).
+   License: GPLv3 */
+
+#include "base/Base.h"
+#include "base/Win.h"
+#include "gui/Dpi.h"
+#include "gui/UIModels.h"
+#include "gui/Layout.h"
+#include "gui/win/WinGui.h"
+#include "gui/PlatformFont.h"
+#include "gui/Gfx.h"
+#include "gui/VirtCtrl.h"
+#include "Settings.h"
+#include "AppSettings.h"
+#include "DisplayMode.h"
+#include "DocController.h"
+#include "EngineBase.h"
+#include "base/GuessFileType.h"
+#include "EngineAll.h"
+#include "DisplayModel.h"
+#include "AIChatTypes.h"
+#include "WindowTab.h"
+#include "MainWindow.h"
+#include "SumatraPDF.h"
+#include "SumatraDialogs.h"
+#include "Notifications.h"
+#include "Theme.h"
+#include "Translations.h"
+#include "shared/PdfToolsCommon.h"
+#include "BalloonTool.h"
+
+#include <math.h>
+#include <charconv>
+#include <string>
+#include <vector>
+
+// The balloon tool ("風船"): a small window with three modes.
+//
+//   閲覧 (view)    a plain PDF viewer; the tool does nothing
+//   編集 (edit)    click to put a circle (a hit area) on a balloon of the
+//                  drawing, drag it to move, drag its rim to resize,
+//                  double-click to change its number, Ctrl+click to delete
+//   ホバー (hover) the text for the number of the circle under the mouse is
+//                  shown next to the cursor; a double-click adds that text,
+//                  with a line break, to the box in the window, which can be
+//                  copied or cleared
+//
+// A table (opened from the window) maps numbers to text. Everything is saved
+// next to the document as "<file name>.balloons.txt" (UTF-8, tab separated)
+// after every change. Nothing is ever sent anywhere.
+
+enum class BalloonMode {
+    View = 0,
+    Edit = 1,
+    Hover = 2,
+};
+
+enum class BalloonDrag {
+    None,
+    Move,
+    Resize,
+};
+
+struct Balloon {
+    int pageNo = 0;
+    // center and radius in page coordinates
+    float x = 0;
+    float y = 0;
+    float r = 0;
+    std::string no;
+};
+
+struct BalloonText {
+    std::string no;
+    std::string text;
+};
+
+struct BalloonPanel : WindowBase {
+    MainWindow* win = nullptr;
+    u64 gen = 0;
+    BalloonMode mode = BalloonMode::View;
+    std::string dataPath; // utf-8
+    std::vector<Balloon> balloons;
+    std::vector<BalloonText> texts;
+    int selected = -1;
+
+    // edit mode: the press being dragged
+    bool pressed = false;
+    bool moved = false;
+    BalloonDrag drag = BalloonDrag::None;
+    int dragIdx = -1;
+    Point downPt{};
+    Balloon dragOrig;
+    float lastRadius = 0;
+
+    // hover mode: the circle the tooltip was last drawn for
+    int lastHover = -1;
+    bool saveErrorShown = false;
+
+    DropDown* modeList = nullptr;
+    Edit* help = nullptr;
+    Edit* collected = nullptr;
+    VirtButton* tableBtn = nullptr;
+    VirtButton* copyBtn = nullptr;
+    VirtButton* clearBtn = nullptr;
+
+    bool Create(MainWindow*);
+    void OnModeChanged();
+    void SetMode(BalloonMode);
+    void UpdateHelp();
+    void OpenTable(VirtMouseEvent* = nullptr);
+    void CopyCollected(VirtMouseEvent* = nullptr);
+    void ClearCollected(VirtMouseEvent* = nullptr);
+    void AddToCollected(const std::string&);
+    void OnClose(WindowBase::CloseEvent*);
+    void OnDestroy(WindowBase::DestroyEvent*);
+
+    void Load();
+    void Save();
+    const std::string* FindText(const std::string& no) const;
+    std::string NextNumber() const;
+};
+
+static u64 gBalloonGen = 0;
+
+//--- strings and files
+
+static Str BlS(const std::string& s) {
+    return Str(s.c_str(), (int)s.size());
+}
+
+static std::string BlFromStr(Str s) {
+    if (!s.s || s.len <= 0) {
+        return {};
+    }
+    return std::string(s.s, (size_t)s.len);
+}
+
+static std::wstring BlToWide(const std::string& s, UINT cp = CP_UTF8) {
+    if (s.empty()) {
+        return {};
+    }
+    int n = MultiByteToWideChar(cp, 0, s.data(), (int)s.size(), nullptr, 0);
+    std::wstring res((size_t)n, L'\0');
+    MultiByteToWideChar(cp, 0, s.data(), (int)s.size(), res.data(), n);
+    return res;
+}
+
+static std::string BlToUtf8(const std::wstring& s) {
+    if (s.empty()) {
+        return {};
+    }
+    int n = WideCharToMultiByte(CP_UTF8, 0, s.data(), (int)s.size(), nullptr, 0, nullptr, nullptr);
+    std::string res((size_t)n, '\0');
+    WideCharToMultiByte(CP_UTF8, 0, s.data(), (int)s.size(), res.data(), n, nullptr, nullptr);
+    return res;
+}
+
+static bool BlReadWholeFile(const std::string& path, std::string& out) {
+    std::wstring wpath = BlToWide(path);
+    HANDLE h = CreateFileW(wpath.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+                           FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    LARGE_INTEGER size{};
+    bool ok = GetFileSizeEx(h, &size) && size.QuadPart < (64LL << 20);
+    if (ok) {
+        out.assign((size_t)size.QuadPart, '\0');
+        DWORD nRead = 0;
+        ok = out.empty() || (::ReadFile(h, out.data(), (DWORD)out.size(), &nRead, nullptr) && nRead == out.size());
+    }
+    CloseHandle(h);
+    return ok;
+}
+
+// writes to a temporary file first so a failed write never loses the old data
+static bool BlWriteWholeFile(const std::string& path, const std::string& data) {
+    std::wstring wpath = BlToWide(path);
+    std::wstring tmp = wpath + L".tmp";
+    HANDLE h = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    DWORD nWritten = 0;
+    bool ok = data.empty() || (::WriteFile(h, data.data(), (DWORD)data.size(), &nWritten, nullptr) &&
+                               nWritten == data.size());
+    CloseHandle(h);
+    if (!ok) {
+        DeleteFileW(tmp.c_str());
+        return false;
+    }
+    if (!MoveFileExW(tmp.c_str(), wpath.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+        DeleteFileW(tmp.c_str());
+        return false;
+    }
+    return true;
+}
+
+// the text of a file as utf-8: utf-8 (with or without BOM), else Shift_JIS
+// (what Excel saves "CSV" as on Japanese Windows)
+static std::string BlDecodeText(const std::string& raw) {
+    std::string s = raw;
+    if (s.size() >= 3 && (u8)s[0] == 0xEF && (u8)s[1] == 0xBB && (u8)s[2] == 0xBF) {
+        s.erase(0, 3);
+    }
+    if (s.empty()) {
+        return s;
+    }
+    int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s.data(), (int)s.size(), nullptr, 0);
+    if (n > 0) {
+        return s;
+    }
+    return BlToUtf8(BlToWide(s, 932));
+}
+
+static std::vector<std::string> BlSplitLines(const std::string& s) {
+    std::vector<std::string> res;
+    size_t start = 0;
+    while (start <= s.size()) {
+        size_t end = s.find('\n', start);
+        if (end == std::string::npos) {
+            end = s.size();
+        }
+        std::string line = s.substr(start, end - start);
+        if (!line.empty() && line.back() == '\r') {
+            line.pop_back();
+        }
+        res.push_back(line);
+        start = end + 1;
+    }
+    return res;
+}
+
+static std::vector<std::string> BlSplitTabs(const std::string& s) {
+    std::vector<std::string> res;
+    size_t start = 0;
+    while (true) {
+        size_t end = s.find('\t', start);
+        if (end == std::string::npos) {
+            res.push_back(s.substr(start));
+            break;
+        }
+        res.push_back(s.substr(start, end - start));
+        start = end + 1;
+    }
+    return res;
+}
+
+static std::string BlTrim(const std::string& s) {
+    size_t a = 0;
+    size_t b = s.size();
+    auto isWs = [](char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; };
+    while (a < b && isWs(s[a])) {
+        a++;
+    }
+    while (b > a && isWs(s[b - 1])) {
+        b--;
+    }
+    // full-width space (U+3000) at either end
+    std::string res = s.substr(a, b - a);
+    const std::string fw = "\xE3\x80\x80";
+    while (res.size() >= 3 && res.compare(0, 3, fw) == 0) {
+        res.erase(0, 3);
+    }
+    while (res.size() >= 3 && res.compare(res.size() - 3, 3, fw) == 0) {
+        res.erase(res.size() - 3);
+    }
+    return res;
+}
+
+// a text on one line: \ -> \\, line break -> \n, tab -> \t
+static std::string BlEscape(const std::string& s) {
+    std::string res;
+    for (char c : s) {
+        if (c == '\\') {
+            res += "\\\\";
+        } else if (c == '\n') {
+            res += "\\n";
+        } else if (c == '\t') {
+            res += "\\t";
+        } else if (c != '\r') {
+            res += c;
+        }
+    }
+    return res;
+}
+
+static std::string BlUnescape(const std::string& s) {
+    std::string res;
+    for (size_t i = 0; i < s.size(); i++) {
+        char c = s[i];
+        if (c == '\\' && i + 1 < s.size()) {
+            char n = s[i + 1];
+            if (n == 'n') {
+                res += '\n';
+                i++;
+                continue;
+            }
+            if (n == 't') {
+                res += '\t';
+                i++;
+                continue;
+            }
+            if (n == '\\') {
+                res += '\\';
+                i++;
+                continue;
+            }
+        }
+        res += c;
+    }
+    return res;
+}
+
+static std::string BlCrLf(const std::string& s) {
+    std::string res;
+    for (char c : s) {
+        if (c == '\r') {
+            continue;
+        }
+        if (c == '\n') {
+            res += '\r';
+        }
+        res += c;
+    }
+    return res;
+}
+
+static std::string BlNoCr(const std::string& s) {
+    std::string res;
+    for (char c : s) {
+        if (c != '\r') {
+            res += c;
+        }
+    }
+    return res;
+}
+
+static std::string BlFloatStr(float v) {
+    char buf[64];
+    auto r = std::to_chars(buf, buf + sizeof(buf), v);
+    return std::string(buf, r.ptr);
+}
+
+static bool BlParseFloat(const std::string& s, float* v) {
+    auto r = std::from_chars(s.data(), s.data() + s.size(), *v);
+    return r.ec == std::errc() && isfinite(*v);
+}
+
+static bool BlParseInt(const std::string& s, int* v) {
+    auto r = std::from_chars(s.data(), s.data() + s.size(), *v);
+    return r.ec == std::errc();
+}
+
+static void BlSetEditText(Edit* e, const std::string& s) {
+    std::string t = BlCrLf(s);
+    e->SetText(BlS(t));
+}
+
+static std::string BlGetEditText(Edit* e) {
+    return BlNoCr(BlFromStr(e->GetTextTemp()));
+}
+
+//--- saved data
+
+void BalloonPanel::Load() {
+    balloons.clear();
+    texts.clear();
+    std::string raw;
+    if (!BlReadWholeFile(dataPath, raw)) {
+        return;
+    }
+    std::string data = BlDecodeText(raw);
+    for (const std::string& line : BlSplitLines(data)) {
+        std::vector<std::string> f = BlSplitTabs(line);
+        if (f[0] == "B" && f.size() >= 6) {
+            Balloon b;
+            if (BlParseInt(f[1], &b.pageNo) && BlParseFloat(f[2], &b.x) && BlParseFloat(f[3], &b.y) &&
+                BlParseFloat(f[4], &b.r) && b.r > 0) {
+                b.no = BlUnescape(f[5]);
+                balloons.push_back(b);
+            }
+        } else if (f[0] == "T" && f.size() >= 3) {
+            BalloonText t{BlUnescape(f[1]), BlUnescape(f[2])};
+            if (!t.no.empty() && !FindText(t.no)) {
+                texts.push_back(t);
+            }
+        }
+    }
+}
+
+void BalloonPanel::Save() {
+    std::string out = "SumatraBalloons\t1\n";
+    for (const Balloon& b : balloons) {
+        out += "B\t" + std::to_string(b.pageNo) + "\t" + BlFloatStr(b.x) + "\t" + BlFloatStr(b.y) + "\t" + BlFloatStr(b.r) +
+               "\t" + BlEscape(b.no) + "\n";
+    }
+    for (const BalloonText& t : texts) {
+        out += "T\t" + BlEscape(t.no) + "\t" + BlEscape(t.text) + "\n";
+    }
+    if (BlWriteWholeFile(dataPath, out)) {
+        saveErrorShown = false;
+        return;
+    }
+    if (!saveErrorShown && win) {
+        saveErrorShown = true;
+        std::string msg = "風船のデータを保存できませんでした: " + dataPath;
+        ShowTemporaryNotification(win, BlS(msg), kNotif5SecsTimeOut);
+    }
+}
+
+const std::string* BalloonPanel::FindText(const std::string& no) const {
+    for (const BalloonText& t : texts) {
+        if (t.no == no) {
+            return &t.text;
+        }
+    }
+    return nullptr;
+}
+
+// one more than the largest number used so far
+std::string BalloonPanel::NextNumber() const {
+    int maxNo = 0;
+    for (const Balloon& b : balloons) {
+        int n = 0;
+        if (BlParseInt(b.no, &n) && std::to_string(n) == b.no && n > maxNo) {
+            maxNo = n;
+        }
+    }
+    return std::to_string(maxNo + 1);
+}
+
+//--- geometry
+
+static Point BlCenterOnScreen(DisplayModel* dm, const Balloon& b) {
+    return dm->CvtToScreen(b.pageNo, PointF(b.x, b.y));
+}
+
+static double BlRadiusOnScreen(DisplayModel* dm, const Balloon& b) {
+    Point c = BlCenterOnScreen(dm, b);
+    Point e = dm->CvtToScreen(b.pageNo, PointF(b.x + b.r, b.y));
+    double dx = (double)e.x - c.x;
+    double dy = (double)e.y - c.y;
+    return sqrt((dx * dx) + (dy * dy));
+}
+
+// px screen pixels as a distance on the page
+static float BlScreenToPage(DisplayModel* dm, int pageNo, Point pt, int px) {
+    PointF a = dm->CvtFromScreen(pt, pageNo);
+    PointF b = dm->CvtFromScreen(Point{pt.x + px, pt.y}, pageNo);
+    double dx = (double)b.x - a.x;
+    double dy = (double)b.y - a.y;
+    return (float)sqrt((dx * dx) + (dy * dy));
+}
+
+// the circle at pt (screen), -1 if none. withRim: also a few pixels outside the
+// circle, and *onRim tells if pt is on its edge (for resizing)
+static int BlHitTest(BalloonPanel* p, DisplayModel* dm, Point pt, bool withRim, bool* onRim) {
+    int best = -1;
+    double bestRel = 0;
+    bool bestOnRim = false;
+    double tol = DpiScale(5);
+    for (int i = 0; i < (int)p->balloons.size(); i++) {
+        const Balloon& b = p->balloons[i];
+        if (!dm->ValidPageNo(b.pageNo) || !dm->PageVisible(b.pageNo)) {
+            continue;
+        }
+        Point c = BlCenterOnScreen(dm, b);
+        double rs = BlRadiusOnScreen(dm, b);
+        double dx = (double)pt.x - c.x;
+        double dy = (double)pt.y - c.y;
+        double d = sqrt((dx * dx) + (dy * dy));
+        double reach = withRim ? rs + tol : rs;
+        if (d > reach) {
+            continue;
+        }
+        double rel = rs > 0 ? d / rs : 0;
+        if (best < 0 || rel < bestRel) {
+            best = i;
+            bestRel = rel;
+            bestOnRim = withRim && rs > 3 * tol && fabs(d - rs) <= tol;
+        }
+    }
+    if (onRim) {
+        *onRim = bestOnRim;
+    }
+    return best;
+}
+
+//--- the window
+
+void BalloonPanel::UpdateHelp() {
+    Str s;
+    switch (mode) {
+        case BalloonMode::View:
+            s = StrL("閲覧モード：普通のPDFビューアーとして動きます。");
+            break;
+        case BalloonMode::Edit:
+            s = StrL("編集モード：クリックで円を置く／中をドラッグで移動／縁をドラッグで大きさ変更／"
+                     "ダブルクリックで番号を変更／Ctrl+クリックで削除");
+            break;
+        case BalloonMode::Hover:
+            s = StrL("ホバー表示モード：円にマウスを乗せると文字を表示／ダブルクリックで下の欄に追加");
+            break;
+    }
+    help->SetText(s);
+}
+
+void BalloonPanel::SetMode(BalloonMode m) {
+    if (pressed) {
+        pressed = false;
+        ReleaseCapture();
+    }
+    mode = m;
+    lastHover = -1;
+    if (m != BalloonMode::Edit) {
+        selected = -1;
+    }
+    if (CbGetCurrentSelection(modeList) != (int)m) {
+        CbSetCurrentSelection(modeList, (int)m);
+    }
+    UpdateHelp();
+    if (win) {
+        win->RedrawCanvas();
+    }
+}
+
+void BalloonPanel::OnModeChanged() {
+    int sel = CbGetCurrentSelection(modeList);
+    if (sel < 0 || sel > 2) {
+        sel = 0;
+    }
+    SetMode((BalloonMode)sel);
+    if (win) {
+        HwndSetFocus(win->hwndFrame);
+    }
+}
+
+void BalloonPanel::AddToCollected(const std::string& s) {
+    std::string cur = BlGetEditText(collected);
+    cur += s;
+    cur += "\n";
+    BlSetEditText(collected, cur);
+    int n = (int)SendMessageW(collected->hwnd, WM_GETTEXTLENGTH, 0, 0);
+    SendMessageW(collected->hwnd, EM_SETSEL, (WPARAM)n, (LPARAM)n);
+    SendMessageW(collected->hwnd, EM_SCROLLCARET, 0, 0);
+}
+
+void BalloonPanel::CopyCollected(VirtMouseEvent*) {
+    std::string t = BlCrLf(BlGetEditText(collected));
+    if (t.empty()) {
+        return;
+    }
+    CopyTextToClipboard(BlS(t));
+    if (win) {
+        ShowTemporaryNotification(win, StrL("コピーしました"), kNotif5SecsTimeOut);
+    }
+}
+
+void BalloonPanel::ClearCollected(VirtMouseEvent*) {
+    collected->SetText(StrL(""));
+}
+
+void BalloonPanel::OnClose(WindowBase::CloseEvent*) {
+    CloseBalloonPanel(win);
+}
+
+void BalloonPanel::OnDestroy(WindowBase::DestroyEvent*) {
+    CloseBalloonPanel(win);
+}
+
+static Edit* BlNewPanelEdit(HWND parent, PlatformFont* font, int lines, bool readOnly, bool border) {
+    Edit::CreateArgs args;
+    args.parent = parent;
+    args.font = font;
+    args.withBorder = border;
+    args.isMultiLine = lines > 1;
+    args.idealSizeLines = lines;
+    args.isRtl = IsUIRtl();
+    auto* e = new Edit();
+    e->SetColors(ThemeWindowTextColor(), ThemeWindowControlBackgroundColor());
+    e->Create(args);
+    if (readOnly) {
+        SendMessageW(e->hwnd, EM_SETREADONLY, TRUE, 0);
+    }
+    return e;
+}
+
+bool BalloonPanel::Create(MainWindow* mainWin) {
+    win = mainWin;
+    gen = ++gBalloonGen;
+    SetFont(GetAppFont());
+    CreateCustomArgs args;
+    args.owner = win->hwndFrame;
+    args.title = StrL("風船（図面ラベル）");
+    args.visible = false;
+    args.style = WS_POPUPWINDOW | WS_CAPTION;
+    args.font = GetFont();
+    CreateCustom(args);
+    if (!hwnd) {
+        return false;
+    }
+    onClose = MkMethod1<BalloonPanel, WindowBase::CloseEvent*, &BalloonPanel::OnClose>(this);
+    onDestroy = MkMethod1<BalloonPanel, WindowBase::DestroyEvent*, &BalloonPanel::OnDestroy>(this);
+
+    auto* box = new VBox();
+    box->alignCross = CrossAxisAlign::Stretch;
+    box->gap = DpiScale(6);
+
+    auto* top = new HBox();
+    top->gap = DpiScale(8);
+    top->alignCross = CrossAxisAlign::CrossCenter;
+    top->AddChild(NewVirtText({.s = StrL("モード:"), .font = font, .isRtl = IsUIRtl()}));
+    DropDown::CreateArgs ddArgs;
+    ddArgs.parent = hwnd;
+    ddArgs.font = font;
+    ddArgs.isRtl = IsUIRtl();
+    modeList = new DropDown();
+    modeList->Create(ddArgs);
+    // in BalloonMode order
+    StrVec items;
+    items.Append(StrL("閲覧（通常）"));
+    items.Append(StrL("編集"));
+    items.Append(StrL("ホバー表示"));
+    modeList->SetItems(items);
+    CbSetCurrentSelection(modeList, 0);
+    modeList->onSelectionChanged = MkMethod0<BalloonPanel, &BalloonPanel::OnModeChanged>(this);
+    top->AddChild(modeList, 1);
+    tableBtn = NewThemedButton(hwnd, StrL("対応表を編集..."), font, false);
+    tableBtn->onClick = MkMethod1<BalloonPanel, VirtMouseEvent*, &BalloonPanel::OpenTable>(this);
+    top->AddChild(tableBtn);
+    box->AddChild(top);
+
+    help = BlNewPanelEdit(hwnd, font, 2, true, false);
+    box->AddChild(help);
+
+    auto* row = new HBox();
+    row->gap = DpiScale(8);
+    row->alignCross = CrossAxisAlign::CrossCenter;
+    row->AddChild(NewVirtText({.s = StrL("集めた文字:"), .font = font, .isRtl = IsUIRtl()}), 1);
+    copyBtn = NewThemedButton(hwnd, StrL("コピー"), font, false);
+    copyBtn->onClick = MkMethod1<BalloonPanel, VirtMouseEvent*, &BalloonPanel::CopyCollected>(this);
+    clearBtn = NewThemedButton(hwnd, StrL("全部消す"), font, false);
+    clearBtn->onClick = MkMethod1<BalloonPanel, VirtMouseEvent*, &BalloonPanel::ClearCollected>(this);
+    row->AddChild(copyBtn);
+    row->AddChild(clearBtn);
+    box->AddChild(row);
+
+    collected = BlNewPanelEdit(hwnd, font, 4, false, true);
+    box->AddChild(collected);
+
+    layout = new Padding(box, DpiScaledInsets(8));
+
+    std::string docPath = BlFromStr(win->CurrentTab()->filePath);
+    dataPath = docPath + ".balloons.txt";
+    Load();
+    UpdateHelp();
+
+    SizeToLayout(this, layout, DpiScale(460), 0, win->hwndFrame);
+    // the top left of the canvas, where it covers the least of a drawing
+    RECT rc{};
+    GetWindowRect(win->hwndCanvas, &rc);
+    SetWindowPos(hwnd, nullptr, rc.left + DpiScale(16), rc.top + DpiScale(16), 0, 0,
+                 SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    UpdateTheme();
+    SetIsVisible(true);
+    return true;
+}
+
+void ToggleBalloonPanel(MainWindow* win) {
+    if (win->balloonPanel) {
+        CloseBalloonPanel(win);
+        return;
+    }
+    WindowTab* tab = win->CurrentTab();
+    if (!win->AsFixed() || !tab || len(tab->filePath) == 0) {
+        return;
+    }
+    auto* panel = new BalloonPanel();
+    win->balloonPanel = panel;
+    if (!panel->Create(win)) {
+        win->balloonPanel = nullptr;
+        delete panel;
+    }
+}
+
+void CloseBalloonPanel(MainWindow* win) {
+    if (!win || !win->balloonPanel) {
+        return;
+    }
+    auto* panel = win->balloonPanel;
+    win->balloonPanel = nullptr;
+    if (panel->pressed) {
+        panel->pressed = false;
+        ReleaseCapture();
+    }
+    panel->win = nullptr;
+    panel->SetIsVisible(false);
+    panel->ScheduleDelete();
+    win->RedrawCanvas();
+}
+
+bool BalloonOnEsc(MainWindow* win) {
+    auto* p = win ? win->balloonPanel : nullptr;
+    if (!p) {
+        return false;
+    }
+    if (p->pressed) {
+        if (p->dragIdx >= 0 && p->dragIdx < (int)p->balloons.size()) {
+            p->balloons[p->dragIdx] = p->dragOrig;
+        }
+        p->pressed = false;
+        ReleaseCapture();
+        win->RedrawCanvas();
+        return true;
+    }
+    if (p->mode != BalloonMode::View) {
+        p->SetMode(BalloonMode::View);
+        return true;
+    }
+    return false;
+}
+
+//--- the table of numbers and texts
+
+struct BalloonTableWnd : WindowBase {
+    BalloonPanel* panel = nullptr;
+    MainWindow* win = nullptr;
+    u64 gen = 0;
+    Edit* edit = nullptr;
+
+    bool Create(BalloonPanel*);
+    void Ok(VirtMouseEvent* = nullptr);
+    void Cancel(VirtMouseEvent* = nullptr);
+    void ImportCsv(VirtMouseEvent* = nullptr);
+    void OnClose(WindowBase::CloseEvent*);
+};
+
+// "12<tab>text", "12: text", "12：text" or "12, text"; false for an empty line
+static bool BlParseTableLine(const std::string& line, BalloonText* out) {
+    std::string s = BlTrim(line);
+    if (s.empty()) {
+        return false;
+    }
+    size_t pos = s.find('\t');
+    size_t sepLen = 1;
+    if (pos == std::string::npos) {
+        size_t colon = s.find(':');
+        size_t fwColon = s.find("\xEF\xBC\x9A"); // ：
+        size_t comma = s.find(',');
+        pos = colon;
+        if (fwColon != std::string::npos && (pos == std::string::npos || fwColon < pos)) {
+            pos = fwColon;
+            sepLen = 3;
+        }
+        if (pos == std::string::npos) {
+            pos = comma;
+            sepLen = 1;
+        }
+    }
+    if (pos == std::string::npos) {
+        out->no = s;
+        out->text.clear();
+    } else {
+        out->no = BlTrim(s.substr(0, pos));
+        out->text = BlUnescape(BlTrim(s.substr(pos + sepLen)));
+    }
+    return !out->no.empty();
+}
+
+static std::vector<BalloonText> BlParseTable(const std::string& content) {
+    std::vector<BalloonText> res;
+    for (const std::string& line : BlSplitLines(content)) {
+        BalloonText t;
+        if (!BlParseTableLine(line, &t)) {
+            continue;
+        }
+        bool replaced = false;
+        for (BalloonText& e : res) {
+            if (e.no == t.no) {
+                e.text = t.text;
+                replaced = true;
+            }
+        }
+        if (!replaced) {
+            res.push_back(t);
+        }
+    }
+    return res;
+}
+
+// rows of a CSV (or tab separated) file; fields may be "quoted, with ""quotes"""
+static std::vector<std::vector<std::string>> BlParseCsv(const std::string& s) {
+    std::vector<std::vector<std::string>> rows;
+    size_t firstEnd = s.find('\n');
+    std::string first = s.substr(0, firstEnd == std::string::npos ? s.size() : firstEnd);
+    char sep = (first.find('\t') != std::string::npos && first.find(',') == std::string::npos) ? '\t' : ',';
+    std::vector<std::string> row;
+    std::string field;
+    bool inQuotes = false;
+    bool any = false;
+    for (size_t i = 0; i < s.size(); i++) {
+        char c = s[i];
+        if (inQuotes) {
+            if (c == '"') {
+                if (i + 1 < s.size() && s[i + 1] == '"') {
+                    field += '"';
+                    i++;
+                } else {
+                    inQuotes = false;
+                }
+            } else if (c != '\r') {
+                field += c;
+            }
+            continue;
+        }
+        if (c == '"') {
+            inQuotes = true;
+            any = true;
+        } else if (c == sep) {
+            row.push_back(field);
+            field.clear();
+            any = true;
+        } else if (c == '\n') {
+            row.push_back(field);
+            rows.push_back(row);
+            row.clear();
+            field.clear();
+            any = false;
+        } else if (c != '\r') {
+            field += c;
+            any = true;
+        }
+    }
+    if (any || !field.empty()) {
+        row.push_back(field);
+        rows.push_back(row);
+    }
+    return rows;
+}
+
+void BalloonTableWnd::ImportCsv(VirtMouseEvent*) {
+    WCHAR path[MAX_PATH * 2]{};
+    OPENFILENAMEW ofn{};
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = hwnd;
+    ofn.lpstrFile = path;
+    ofn.nMaxFile = dimof(path);
+    ofn.lpstrFilter = L"CSV / テキスト (*.csv;*.tsv;*.txt)\0*.csv;*.tsv;*.txt\0すべてのファイル (*.*)\0*.*\0\0";
+    ofn.Flags = OFN_EXPLORER | OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST | OFN_FILEMUSTEXIST;
+    if (!GetOpenFileNameW(&ofn)) {
+        return;
+    }
+    std::string raw;
+    if (!BlReadWholeFile(BlToUtf8(std::wstring(path)), raw)) {
+        MessageBoxW(hwnd, L"ファイルを読めませんでした。", L"風船", MB_OK | MB_ICONWARNING);
+        return;
+    }
+    std::string added;
+    int n = 0;
+    for (const auto& row : BlParseCsv(BlDecodeText(raw))) {
+        if (row.empty()) {
+            continue;
+        }
+        std::string no = BlTrim(row[0]);
+        std::string text = row.size() > 1 ? BlTrim(row[1]) : std::string();
+        if (no.empty() || no == "番号" || no == "No" || no == "No." || no == "NO" || no == "no") {
+            continue;
+        }
+        added += no + "\t" + BlEscape(text) + "\n";
+        n++;
+    }
+    if (n == 0) {
+        MessageBoxW(hwnd, L"読み込める行がありませんでした。\n1列目に番号、2列目に文字を入れてください。", L"風船",
+                    MB_OK | MB_ICONWARNING);
+        return;
+    }
+    std::string cur = BlGetEditText(edit);
+    if (!cur.empty() && cur.back() != '\n') {
+        cur += "\n";
+    }
+    BlSetEditText(edit, cur + added);
+}
+
+void BalloonTableWnd::Ok(VirtMouseEvent*) {
+    std::vector<BalloonText> texts = BlParseTable(BlGetEditText(edit));
+    ScheduleDelete();
+    // the panel may have been closed (and deleted) while the table was open
+    BalloonPanel* p = win ? win->balloonPanel : nullptr;
+    if (!p || p->gen != gen) {
+        return;
+    }
+    p->texts = texts;
+    p->Save();
+    if (p->win) {
+        p->win->RedrawCanvas();
+    }
+}
+
+void BalloonTableWnd::Cancel(VirtMouseEvent*) {
+    ScheduleDelete();
+}
+
+void BalloonTableWnd::OnClose(WindowBase::CloseEvent*) {
+    ScheduleDelete();
+}
+
+bool BalloonTableWnd::Create(BalloonPanel* p) {
+    panel = p;
+    win = p->win;
+    gen = p->gen;
+    PlatformFont* font = DlgUiFont(kToolDlgTextFontPx);
+    SetFont(font);
+    Color textColor = ThemeWindowTextColor();
+    if (!CreateToolDialog(this, p->hwnd, StrL("対応表（番号と文字）"), font, textColor,
+                          ThemeWindowControlBackgroundColor())) {
+        return false;
+    }
+    closeOnEsc = true;
+    onClose = MkMethod1<BalloonTableWnd, WindowBase::CloseEvent*, &BalloonTableWnd::OnClose>(this);
+
+    auto* col = new VBox();
+    col->alignCross = CrossAxisAlign::Stretch;
+    Str intro = StrL("1行に1つずつ「番号 タブ 文字」または「番号: 文字」と書きます。"
+                     "Excelの2列（番号と文字）をコピーしてそのまま貼り付けられます。"
+                     "文字の途中で改行したいときは \\n と書きます。");
+    col->AddChild(NewDlgCaption(intro, font, ThemeWindowDarkerTextColor()));
+
+    Edit::CreateArgs args;
+    args.parent = hwnd;
+    args.font = font;
+    args.withBorder = true;
+    args.isMultiLine = true;
+    args.noWrap = true;
+    args.idealSizeLines = 16;
+    edit = new Edit();
+    edit->SetColors(textColor, ThemeWindowControlBackgroundColor());
+    edit->Create(args);
+    col->AddChild(new Padding(edit, DpiScaledInsets(4, kToolDlgPadDx, 4, kToolDlgPadDx)));
+
+    // the current table, then the numbers on the drawing that have no text yet
+    std::string content;
+    for (const BalloonText& t : p->texts) {
+        content += t.no + "\t" + BlEscape(t.text) + "\n";
+    }
+    std::vector<std::string> missing;
+    for (const Balloon& b : p->balloons) {
+        if (b.no.empty() || p->FindText(b.no)) {
+            continue;
+        }
+        bool seen = false;
+        for (const std::string& m : missing) {
+            seen = seen || m == b.no;
+        }
+        if (!seen) {
+            missing.push_back(b.no);
+        }
+    }
+    for (const std::string& m : missing) {
+        content += m + "\t\n";
+    }
+    BlSetEditText(edit, content);
+
+    auto* importBtn = NewDlgButton(hwnd, StrL("CSVを読み込む..."), font, DlgButtonStyle::Outline, false);
+    importBtn->onClick = MkMethod1<BalloonTableWnd, VirtMouseEvent*, &BalloonTableWnd::ImportCsv>(this);
+    auto* cancel = NewDlgButton(hwnd, StrL("キャンセル"), font, DlgButtonStyle::Outline, false);
+    cancel->onClick = MkMethod1<BalloonTableWnd, VirtMouseEvent*, &BalloonTableWnd::Cancel>(this);
+    auto* ok = NewDlgButton(hwnd, StrL("OK"), font, DlgButtonStyle::Filled, false);
+    ok->onClick = MkMethod1<BalloonTableWnd, VirtMouseEvent*, &BalloonTableWnd::Ok>(this);
+    col->AddChild(NewDlgFooter(cancel, ok, importBtn));
+    layout = col;
+    SizeToLayout(this, layout, DpiScale(560), 0, p->win ? p->win->hwndFrame : nullptr);
+    UpdateTheme();
+    SetIsVisible(true);
+    HwndSetFocus(edit->hwnd);
+    return true;
+}
+
+void BalloonPanel::OpenTable(VirtMouseEvent*) {
+    auto* wnd = new BalloonTableWnd();
+    if (!wnd->Create(this)) {
+        delete wnd;
+        return;
+    }
+    RunModalWindow(wnd->hwnd, hwnd);
+}
+
+//--- the number of a circle
+
+struct BalloonNumberInput {
+    MainWindow* win = nullptr;
+    u64 gen = 0;
+    int idx = -1;
+};
+
+static void ApplyBalloonNumber(BalloonNumberInput* data, Str text) {
+    MainWindow* win = data->win;
+    u64 gen = data->gen;
+    int idx = data->idx;
+    delete data;
+    BalloonPanel* p = win ? win->balloonPanel : nullptr;
+    if (!p || p->gen != gen || idx < 0 || idx >= (int)p->balloons.size()) {
+        return;
+    }
+    std::string no = BlTrim(BlFromStr(text));
+    if (no.empty()) {
+        return;
+    }
+    p->balloons[idx].no = no;
+    p->Save();
+    win->RedrawCanvas();
+}
+
+static void BlPromptNumber(BalloonPanel* p, int idx) {
+    if (!p->win || idx < 0 || idx >= (int)p->balloons.size()) {
+        return;
+    }
+    auto* data = new BalloonNumberInput{p->win, p->gen, idx};
+    std::string cur = p->balloons[idx].no;
+    ShowDocumentTextDialog(p->win, StrL("風船の番号"), StrL("番号:"), BlS(cur), MkFunc1(ApplyBalloonNumber, data));
+}
+
+//--- mouse on the canvas
+
+static void BlCreateBalloonAt(BalloonPanel* p, DisplayModel* dm, Point pt) {
+    int pageNo = dm->GetPageNoByPoint(pt);
+    if (pageNo < 1 || !dm->ValidPageNo(pageNo)) {
+        return;
+    }
+    Balloon b;
+    b.pageNo = pageNo;
+    PointF c = dm->CvtFromScreen(pt, pageNo);
+    b.x = c.x;
+    b.y = c.y;
+    b.r = p->lastRadius > 0 ? p->lastRadius : BlScreenToPage(dm, pageNo, pt, DpiScale(14));
+    if (!(b.r > 0)) {
+        return;
+    }
+    b.no = p->NextNumber();
+    p->balloons.push_back(b);
+    p->selected = (int)p->balloons.size() - 1;
+    p->Save();
+    p->win->RedrawCanvas();
+    BlPromptNumber(p, p->selected);
+}
+
+bool BalloonOnLeftDown(MainWindow* win, Point pt, WPARAM key) {
+    auto* p = win->balloonPanel;
+    if (!p || p->mode != BalloonMode::Edit) {
+        return false;
+    }
+    DisplayModel* dm = win->AsFixed();
+    if (!dm) {
+        return true;
+    }
+    HwndSetFocus(win->hwndFrame);
+    bool onRim = false;
+    int idx = BlHitTest(p, dm, pt, true, &onRim);
+    if (key & MK_CONTROL) {
+        if (idx >= 0) {
+            p->balloons.erase(p->balloons.begin() + idx);
+            p->selected = -1;
+            p->Save();
+            win->RedrawCanvas();
+        }
+        return true;
+    }
+    p->pressed = true;
+    p->moved = false;
+    p->downPt = pt;
+    p->dragIdx = idx;
+    if (idx >= 0) {
+        p->selected = idx;
+        p->dragOrig = p->balloons[idx];
+        p->drag = onRim ? BalloonDrag::Resize : BalloonDrag::Move;
+    } else {
+        p->drag = BalloonDrag::None;
+    }
+    SetCapture(win->hwndCanvas);
+    win->RedrawCanvas();
+    return true;
+}
+
+bool BalloonOnMouseMove(MainWindow* win, Point pt, WPARAM key) {
+    auto* p = win->balloonPanel;
+    if (!p || p->mode == BalloonMode::View || (key & (MK_RBUTTON | MK_MBUTTON))) {
+        return false;
+    }
+    DisplayModel* dm = win->AsFixed();
+    if (!dm) {
+        return false;
+    }
+    if (p->mode == BalloonMode::Hover) {
+        int idx = BlHitTest(p, dm, pt, false, nullptr);
+        // the tooltip follows the mouse, so redraw while over a circle
+        if (idx >= 0 || idx != p->lastHover) {
+            win->RedrawCanvas();
+        }
+        p->lastHover = idx;
+        return false;
+    }
+    if (!p->pressed) {
+        return true;
+    }
+    int dx = pt.x - p->downPt.x;
+    int dy = pt.y - p->downPt.y;
+    if (abs(dx) > DpiScale(3) || abs(dy) > DpiScale(3)) {
+        p->moved = true;
+    }
+    if (p->dragIdx < 0 || p->dragIdx >= (int)p->balloons.size() || !p->moved) {
+        return true;
+    }
+    Balloon& b = p->balloons[p->dragIdx];
+    if (p->drag == BalloonDrag::Move) {
+        PointF a = dm->CvtFromScreen(p->downPt, b.pageNo);
+        PointF c = dm->CvtFromScreen(pt, b.pageNo);
+        b.x = p->dragOrig.x + (c.x - a.x);
+        b.y = p->dragOrig.y + (c.y - a.y);
+    } else if (p->drag == BalloonDrag::Resize) {
+        PointF c = dm->CvtFromScreen(pt, b.pageNo);
+        double ex = (double)c.x - b.x;
+        double ey = (double)c.y - b.y;
+        float r = (float)sqrt((ex * ex) + (ey * ey));
+        float minR = BlScreenToPage(dm, b.pageNo, pt, DpiScale(4));
+        b.r = r > minR ? r : minR;
+        p->lastRadius = b.r;
+    }
+    win->RedrawCanvas();
+    return true;
+}
+
+bool BalloonOnLeftUp(MainWindow* win, Point pt) {
+    auto* p = win->balloonPanel;
+    if (!p || p->mode != BalloonMode::Edit) {
+        return false;
+    }
+    if (!p->pressed) {
+        return true;
+    }
+    p->pressed = false;
+    ReleaseCapture();
+    DisplayModel* dm = win->AsFixed();
+    if (p->dragIdx >= 0) {
+        if (p->moved) {
+            p->Save();
+        }
+        p->drag = BalloonDrag::None;
+        win->RedrawCanvas();
+        return true;
+    }
+    if (!p->moved && dm) {
+        BlCreateBalloonAt(p, dm, pt);
+    }
+    return true;
+}
+
+bool BalloonOnDblClk(MainWindow* win, Point pt, WPARAM key) {
+    auto* p = win->balloonPanel;
+    if (!p || p->mode == BalloonMode::View) {
+        return false;
+    }
+    DisplayModel* dm = win->AsFixed();
+    if (!dm) {
+        return false;
+    }
+    if (p->mode == BalloonMode::Edit) {
+        if (key & MK_CONTROL) {
+            return true;
+        }
+        int idx = BlHitTest(p, dm, pt, true, nullptr);
+        if (idx >= 0) {
+            p->selected = idx;
+            win->RedrawCanvas();
+            BlPromptNumber(p, idx);
+        }
+        return true;
+    }
+    int idx = BlHitTest(p, dm, pt, false, nullptr);
+    if (idx < 0) {
+        return false;
+    }
+    const Balloon& b = p->balloons[idx];
+    const std::string* text = p->FindText(b.no);
+    p->AddToCollected(text && !text->empty() ? *text : b.no);
+    return true;
+}
+
+bool BalloonOnSetCursor(MainWindow* win) {
+    auto* p = win->balloonPanel;
+    if (!p || p->mode != BalloonMode::Edit || win->mouseAction != MouseAction::None) {
+        return false;
+    }
+    DisplayModel* dm = win->AsFixed();
+    if (!dm) {
+        return false;
+    }
+    LPCWSTR cur = IDC_CROSS;
+    if (p->pressed && p->dragIdx >= 0) {
+        cur = p->drag == BalloonDrag::Resize ? IDC_SIZENWSE : IDC_SIZEALL;
+    } else {
+        POINT cp{};
+        GetCursorPos(&cp);
+        ScreenToClient(win->hwndCanvas, &cp);
+        bool onRim = false;
+        int idx = BlHitTest(p, dm, Point{cp.x, cp.y}, true, &onRim);
+        if (idx >= 0) {
+            cur = onRim ? IDC_SIZENWSE : IDC_SIZEALL;
+        }
+    }
+    SetCursor(LoadCursorW(nullptr, cur));
+    return true;
+}
+
+//--- drawing
+
+constexpr Color kColBalloon = MkRgb(230, 110, 0);
+constexpr Color kColBalloonSel = MkRgb(0, 110, 220);
+
+static void BlDrawCircleOutline(Gfx* gfx, Point c, double r, Color col, float thickness, u8 alpha = 255) {
+    int n = (int)(r / 2);
+    n = n < 24 ? 24 : (n > 120 ? 120 : n);
+    Point prev{c.x + (int)lround(r), c.y};
+    for (int i = 1; i <= n; i++) {
+        double t = 2 * M_PI * i / n;
+        Point cur{c.x + (int)lround(r * cos(t)), c.y + (int)lround(r * sin(t))};
+        gfx->DrawLineAA(prev, cur, col, thickness, alpha);
+        prev = cur;
+    }
+}
+
+static Rect BlCircleRect(Point c, double r) {
+    int ri = (int)lround(r);
+    return Rect{c.x - ri, c.y - ri, 2 * ri, 2 * ri};
+}
+
+static void BlDrawNumberLabel(Gfx* gfx, PlatformFont* font, const std::string& no, Point at, Color col) {
+    Str s = BlS(no);
+    if (len(s) == 0) {
+        s = StrL("?");
+    }
+    Size sz = gfx->MeasureText(s, font);
+    int pad = DpiScale(2);
+    Rect r{at.x, at.y - sz.dy - (2 * pad), sz.dx + (2 * pad), sz.dy + (2 * pad)};
+    gfx->FillRoundedRect(r, DpiScale(3), MkRgb(255, 255, 255), col);
+    gfx->DrawText(s, r, gfxTextCenter | gfxTextVCenter, font, col);
+}
+
+static void BlDrawTooltip(Gfx* gfx, PlatformFont* font, Rect client, Point pt, const std::string& no,
+                        const std::string* text) {
+    std::vector<std::string> lines;
+    lines.push_back("No. " + no);
+    if (text && !text->empty()) {
+        for (const std::string& l : BlSplitLines(*text)) {
+            lines.push_back(l);
+        }
+    } else {
+        lines.push_back("（文字が未登録です）");
+    }
+    int pad = DpiScale(6);
+    int w = 0;
+    std::vector<int> hs;
+    for (const std::string& l : lines) {
+        Str s = l.empty() ? StrL(" ") : BlS(l);
+        Size sz = gfx->MeasureText(s, font);
+        w = sz.dx > w ? sz.dx : w;
+        hs.push_back(sz.dy);
+    }
+    int h = 0;
+    for (int v : hs) {
+        h += v;
+    }
+    Rect box{0, 0, w + (2 * pad), h + (2 * pad)};
+    box.x = pt.x + DpiScale(16);
+    box.y = pt.y + DpiScale(18);
+    if (box.x + box.dx > client.x + client.dx) {
+        box.x = pt.x - box.dx - DpiScale(8);
+    }
+    if (box.y + box.dy > client.y + client.dy) {
+        box.y = pt.y - box.dy - DpiScale(8);
+    }
+    box.x = box.x < client.x ? client.x : box.x;
+    box.y = box.y < client.y ? client.y : box.y;
+    gfx->FillRoundedRect(box, DpiScale(4), MkRgb(255, 255, 225), MkRgb(110, 110, 110));
+    int y = box.y + pad;
+    for (size_t i = 0; i < lines.size(); i++) {
+        Str s = lines[i].empty() ? StrL(" ") : BlS(lines[i]);
+        Color col = i == 0 ? MkRgb(90, 90, 90) : MkRgb(0, 0, 0);
+        Rect lr{box.x + pad, y, w, hs[i]};
+        gfx->DrawText(s, lr, gfxTextLeft | gfxTextSingleLine | gfxTextNoClip, font, col);
+        y += hs[i];
+    }
+}
+
+void PaintBalloons(MainWindow* win, Gfx* gfx) {
+    auto* p = win->balloonPanel;
+    DisplayModel* dm = win->AsFixed();
+    if (!p || !dm || p->mode == BalloonMode::View) {
+        return;
+    }
+    PlatformFont* font = GetAppFont();
+    if (p->mode == BalloonMode::Edit) {
+        for (int i = 0; i < (int)p->balloons.size(); i++) {
+            const Balloon& b = p->balloons[i];
+            if (!dm->ValidPageNo(b.pageNo) || !dm->PageVisible(b.pageNo)) {
+                continue;
+            }
+            Point c = BlCenterOnScreen(dm, b);
+            double r = BlRadiusOnScreen(dm, b);
+            bool sel = i == p->selected;
+            Color col = sel ? kColBalloonSel : kColBalloon;
+            gfx->FillEllipse(BlCircleRect(c, r), col, 40);
+            BlDrawCircleOutline(gfx, c, r, col, sel ? 2.5f : 1.5f);
+            int off = (int)lround(r * 0.72);
+            BlDrawNumberLabel(gfx, font, b.no, Point{c.x + off, c.y - off}, col);
+        }
+        return;
+    }
+
+    // hover: the circle under the mouse and its text
+    POINT cp{};
+    GetCursorPos(&cp);
+    ScreenToClient(win->hwndCanvas, &cp);
+    RECT rc{};
+    GetClientRect(win->hwndCanvas, &rc);
+    Point pt{cp.x, cp.y};
+    if (pt.x < rc.left || pt.y < rc.top || pt.x >= rc.right || pt.y >= rc.bottom) {
+        return;
+    }
+    int idx = BlHitTest(p, dm, pt, false, nullptr);
+    if (idx < 0) {
+        return;
+    }
+    const Balloon& b = p->balloons[idx];
+    Point c = BlCenterOnScreen(dm, b);
+    double r = BlRadiusOnScreen(dm, b);
+    gfx->FillEllipse(BlCircleRect(c, r), kColBalloonSel, 50);
+    BlDrawCircleOutline(gfx, c, r, kColBalloonSel, 2.0f);
+    Rect client{rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top};
+    BlDrawTooltip(gfx, font, client, pt, b.no, p->FindText(b.no));
+}

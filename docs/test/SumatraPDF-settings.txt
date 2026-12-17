@@ -1,0 +1,314 @@
+﻿# For documentation, see https://www.sumatrapdfreader.org/settings/settings3-7.html
+
+DefaultDisplayMode = automatic
+DefaultZoom = fit page
+DisableJavaScript = false
+AllowExternalImages = false
+EnableTeXEnhancements = false
+EscToExit = false
+FullPathInTitle = false
+DdeNotifyTopic = control
+LazyLoading = false
+MainWindowBackground = #80fff200
+NoHomeTab = false
+NoCaj2pdfConverterDownload = false
+HomePageSortByFrequentlyRead = false
+HomePageSortBy = opened
+HomePageViewMode = thumbnails
+ThumbnailsType = full
+ReloadModifiedDocuments = true
+ShowSignatureStatus = true
+TemporaryFileShowNotification = true
+TemporaryFileAutoMove = true
+RememberOpenedFiles = true
+RememberStatePerDocument = true
+RestoreSession = true
+KeepMissingSessionTabs = true
+ReuseInstance = true
+OpenOnOtherDesktop = switch
+ShowMenubar = true
+ShowMenubarWithTabs = false
+ShowPageNumberInTabs = false
+ShowHomePageReadingProgress = true
+ShowChaptersInEbooks = false
+ShowTips = true
+ShowToolbar = true
+Toolbar = show
+ToolbarPosition = top
+PageInfoLocation = notification
+ReadingProgressBarDy = 0
+SearchUIFloating = false
+ShowFavorites = false
+ShowSidebarMiddle = false
+SortFavoritesByName = false
+FavoritesManualOrder = false
+ShowToc = true
+AlwaysShowSidebar = false
+ShowThumbnailsIfNoToc = false
+SidebarOnRight = false
+SidebarAutoHide = false
+ShowLinks = false
+ShowDocumentErrors = true
+HighlightFormFields = true
+ClickEdgeToTurnPage = false
+DisableLinks = false
+MouseMode = default
+ExplorerQuickLook = false
+RememberViewOffsetOnPageTurn = false
+MouseWheelTurnsPage = false
+InvertMouseWheel = false
+ScrollEdgeTurnsPage = true
+ShowDocumentFocusIndicator = false
+ShowAnnotationNotification = true
+ShowAnnotationWindowOnOpen = false
+ShowFileNavigateHint = true
+ShowAnnotationAuthorInTooltip = false
+ShowTocPageNumbers = true
+TocWrapText = false
+AutoGenerateTOC = false
+ShowStartPage = true
+DisableCrashReports = false
+SidebarDx = 0
+Scrollbars = windows
+ScrollbarInSinglePage = false
+SmoothScroll = true
+ScrollLineAmount = 16
+SaveMemory = 50
+PaddingAfterLastPage = false
+ContinuousScrollFollowsRotation = false
+IgnoreDestinationZoom = false
+HighlightLinkDestination = false
+FlashFindMatch = 1
+CitationHoverDelay = -1
+OfficeUseExternalConverter = false
+OcrEngine = auto
+OcrLanguage = eng
+ReadAloudSpeed = 1
+ReadAloudUseEpubNarration = true
+ReadAloudSentenceColor = #3b82f6
+ReadAloudWordColor = #f59e0b
+ReadingAutoScrollSpeed = 40
+ReadingAutoScrollMinutes = 0
+ReadingBar [
+	Background = #66ffe082
+	Invert = false
+	Height = 0
+]
+FastScrollOverScrollbar = false
+PreventSleepInFullscreen = true
+TabWidth = 300
+TabsEqualWidth = true
+Theme = Light
+HelpTheme = app
+DocumentColorsFollowTheme = off
+TocDy = 0
+SidebarMiddleDy = 0
+ToolbarShowReadAloud = false
+ToolbarSize = 18
+TreeFontName = automatic
+TreeFontSize = 0
+UIFontSize = 0
+DisableAntiAlias = false
+EngineeringDrawingEnhance = off
+ShowLineWeights = true
+DisableAutoLinks = false
+UseSysColors = false
+UseTabs = true
+ShowCaption = true
+SelectionToolbar = true
+TabsMru = false
+CtrlTabSimple = false
+ZoomLevels = 
+ZoomIncrement = 0
+FitWidthPercent = 100
+
+FixedPageUI [
+	Grayscale = false
+	TextColor = #000000
+	BackgroundColor = #ffffff
+	SelectionColor = #ffff00
+	WindowMargin = 2 4 2 4
+	PageSpacing = 4 4
+	PageGrid [
+		Width = 72
+		Height = 72
+		Subdivisions = 4
+		OffsetX = 0
+		OffsetY = 0
+		Slant = 90
+		Color = #8080ff
+		Style = dots
+		Units = in
+	]
+]
+
+EBookUI [
+	FontSize = 0
+	LineSpacing = 0
+	LayoutDx = 0
+	LayoutDy = 0
+	IgnoreDocumentCSS = false
+]
+
+ComicBookUI [
+	WindowMargin = 0 0 0 0
+	PageSpacing = 4 4
+	CbxMangaMode = false
+	LimitToWindowWidth = false
+	LimitToWindowHeight = false
+	AutoRotateWidePages = false
+	LandscapeAsSpread = true
+]
+
+ImageUI [
+	DefaultZoom = shrink to fit
+	LimitToWindowWidth = false
+	LimitToWindowHeight = false
+	LandscapeAsSpread = true
+]
+
+ChmUI [
+	UseFixedPageUI = false
+]
+
+MarkdownUI [
+	MaxContentWidth = 0
+	FontSize = 0
+	LineSpacing = 0
+	UseFixedPageUI = false
+	PreserveLineBreaks = false
+]
+
+HtmlUI [
+	FontSize = 0
+	LineSpacing = 0
+	UseFixedPageUI = false
+]
+
+ClaudeCode [
+	Model = sonnet
+	Effort = 1
+	SkipPermissions = false
+	BgColor = #ffffff
+]
+
+GrokBuild [
+	Model = grok-4.5
+	Effort = 1
+	AlwaysApprove = false
+	BgColor = #ffffff
+]
+
+CodexBuild [
+	Model = gpt-5.5
+	Sandbox = 1
+	SkipSandbox = false
+	BgColor = #ffffff
+]
+
+AntiGravity [
+	Model = gemini-3.8-flash-medium
+	Effort = 1
+	AutoApprove = true
+	BgColor = #ffffff
+]
+
+CustomAI [
+	Name = Custom AI
+	ApiKeyEnv = CUSTOM_AI_API_KEY
+	IncludeCurrentPage = false
+	BgColor = #ffffff
+]
+
+AIChat [
+	FontSize = 0
+	LineSpacing = 0
+	MessagePadding = -1
+	Bubbles = true
+]
+
+AIChatSidebarDx = 0
+
+TranslateClaudeModel = haiku
+
+Annotations [
+	HighlightColor = #ffff00
+	UnderlineColor = #8bf05d
+	SquigglyColor = #f199d2
+	StrikeOutColor = #e24745
+	FreeTextOpacity = 100
+	FreeTextSize = 12
+	FreeTextBorderWidth = 1
+	FreeTextAlignment = left
+	PresetColors = #ffff00 #8bf05d #99defa #f199d2 #e24745 #ff0000 #0000ff #000000
+	InkColor = #66ffff00
+	InkColors = #66ffff00 #668bf05d #6699defa #66f199d2 #66e24745
+	InkBorderWidth = 16
+	PopupFontSize = 0
+]
+
+ExternalViewers [
+]
+
+ForwardSearch [
+	HighlightOffset = 0
+	HighlightWidth = 15
+	HighlightColor = #6581ff
+	HighlightPermanent = false
+]
+
+PrinterDefaults [
+	PrintScale = shrink
+	Collate = default
+	PrintDpi = 0
+	AutoRotate = true
+]
+
+Fullscreen [
+	ShowToolbar = false
+	Toolbar = hide
+	ShowMenubar = false
+]
+
+SelectionHandlers [
+]
+
+TextSnippets [
+]
+
+Stamps [
+]
+
+Shortcuts [
+]
+
+Themes [
+]
+
+TabGroups [
+]
+
+CustomScreenDPI = 0
+
+DebugDetectBlockedUI = false
+
+# You're not expected to change those manually
+WindowState = 1
+WindowPos = 0 0 0 0
+SearchUIWindowPos = 0 0 0 0
+AnnotationsWindowShowNote = false
+AnnotationsWindowExpanded = false
+AnnotationsWindowFollowPage = false
+AnnotationsWindowNoteLines = 6
+HelpWindowPos = 0 0 0 0
+AnnotationsWindowPos = 0 0 0 0
+FileStates [
+]
+SessionData [
+]
+TimeOfLastUpdateCheck = 0 0
+OpenCountWeek = 0
+PropWinPos = 0 0
+CheckForUpdates = true
+
+# Settings below are not recognized by the current version

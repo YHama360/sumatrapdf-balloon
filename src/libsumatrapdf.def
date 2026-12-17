@@ -1,0 +1,1750 @@
+; libsumatrapdf.dll export list (hand-maintained)
+
+
+
+LIBRARY libsumatrapdf
+
+EXPORTS
+
+	gzwrite
+
+	fz_set_optind
+
+
+	fz_open_document
+	fz_register_ofd_handler
+	ofd_count_signatures
+	ofd_check_signatures
+	ofd_drop_signature_infos
+	ofd_cert_issued_by
+	ofd_load_attachments
+	ofd_load_attachment
+
+	fz_write_byte
+
+	fz_drop_output
+
+	fz_write_printf
+
+
+	fz_redirect_io_to_existing_console
+
+	muconvert_main
+
+	mudraw_main
+
+	mubar_main
+
+	mutrace_main
+
+	murun_main
+
+	pdfclean_main
+
+	pdfextract_main
+
+	pdfinfo_main
+
+	pdfinfo_to_buffer
+
+	pdfposter_main
+
+	pdfshow_main
+
+	pdfpages_main
+
+	pdfcreate_main
+
+	pdfmerge_main
+
+	pdfrecolor_main
+
+	pdftrim_main
+
+	pdfbake_main
+
+	pdfsign_main
+
+	mugrep_main
+
+	pdfaudit_main
+
+	fz_argv_from_wargv
+
+	fz_free_argv
+
+	fz_style_document
+
+	fz_urldecode
+
+	fz_open_document_with_stream
+
+	fz_open_document_with_stream_and_dir
+	fz_open_markdown_with_hardbreaks
+
+	fz_authenticate_password
+
+	fz_layout_document
+
+	fz_is_document_reflowable
+
+	fz_page_number_from_location
+
+	fz_lookup_metadata
+
+	pdf_get_filespec_params
+
+	pdf_load_embedded_file_contents
+
+	pdf_add_embedded_file
+
+	pdf_annot_filespec
+
+	pdf_set_annot_filespec
+
+	pdf_drop_annot
+
+
+	pdf_set_annot_border_width
+
+	pdf_set_annot_line_start_style
+
+	pdf_set_annot_line_end_style
+
+	pdf_run_page_widgets_with_usage
+
+	pdf_run_page_contents_with_usage
+
+
+
+
+
+
+	fz_register_document_handlers
+
+	fz_count_chapters
+
+	fz_count_chapter_pages
+
+
+	fz_load_chapter_page
+
+	fz_run_page_contents
+
+	fz_resolve_link_dest
+
+	fz_report_error
+
+	fz_ignore_error
+
+
+	pdf_has_unsaved_changes
+
+	pdf_can_be_saved_incrementally
+
+	pdf_has_unsaved_sigs
+
+	pdf_annot_page
+
+	pdf_drop_page_tree
+
+	pdf_annot_obj
+
+
+	pdf_annot_field_flags
+
+
+
+
+	fz_quad_from_rect
+
+	fz_do_try
+
+	fz_do_always
+
+	fz_do_catch
+
+	fz_throw
+
+
+	pdf_save_document
+	pdf_set_page_box
+
+	pdf_redact_page
+
+	fz_warn
+
+	fz_buffer_extract
+
+
+	fz_drop_xml
+
+	fz_get_pixmap_from_image
+
+	fz_new_device_of_size
+	fz_new_passthrough_device_of_size
+
+	fz_load_outline
+	fz_new_outline_iterator
+	fz_drop_outline_iterator
+	fz_outline_iterator_item
+	fz_outline_iterator_next
+	fz_outline_iterator_down
+	fz_outline_iterator_up
+	fz_outline_iterator_prev
+	fz_outline_iterator_insert
+	fz_outline_iterator_delete
+	fz_is_external_link
+
+	fz_load_page
+
+	fz_bound_page
+
+	fz_bound_page_box
+
+	fz_run_page
+
+
+	fz_new_pdf_writer
+
+	fz_close_document_writer
+
+	fz_drop_document_writer
+
+	pdf_obj_num_is_stream
+
+	pdf_dict_get_inheritable
+	pdf_dict_get_int
+	pdf_dict_put_int
+	pdf_dict_put_dict
+	pdf_dict_put_array
+	pdf_dict_put_rect
+	pdf_array_get_real
+	pdf_array_push_real
+	pdf_to_rect
+	pdf_to_matrix
+	pdf_array_put_drop
+	pdf_to_real
+	fz_append_printf
+	fz_rectto
+	fz_clip_path
+	fz_pop_clip
+	fz_device_gray
+	fz_new_pixmap_from_page_contents
+	fz_set_pixmap_resolution
+	fz_new_pdfocr_band_writer
+	fz_new_pdfocr_band_writer_with_recognizer
+	sumatra_ocr_rotation
+	fz_pdfocr_band_writer_set_progress
+	fz_write_header
+	fz_write_band
+	fz_close_band_writer
+	fz_drop_band_writer
+	fz_new_buffer_from_page
+	pdf_annot_push_local_xref
+	pdf_annot_pop_local_xref
+	pdf_signature_byte_range
+
+	pdf_new_utf8_from_pdf_string_obj
+
+	pdf_load_stream_number
+
+
+
+
+	install_load_windows_font_funcs
+
+	fz_set_builtin_font_loader
+
+	sumatra_lookup_font_url
+	sumatra_font_count
+	sumatra_font_at
+
+	pdf_page_transform
+
+	pdf_page_obj_transform
+
+	fz_close_device
+
+	fz_drop_page
+
+	fz_colorspace_is_rgb
+	fz_colorspace_is_gray
+	fz_colorspace_type
+
+	fz_colorspace_is_cmyk
+
+	fz_new_buffer_from_pixmap_as_jpeg
+	fz_new_buffer_from_pixmap_as_png
+
+	fz_new_buffer_from_image_as_png
+	fz_font_is_bold
+	fz_font_is_italic
+	fz_font_is_monospaced
+	fz_font_flags
+	pdf_add_simple_font
+	fz_new_base14_font
+	pdf_add_stream
+	pdf_dict_put_real
+	pdf_add_object_drop
+	fz_windows_1252_from_unicode
+
+	fz_new_stext_page
+
+	fz_drop_stext_page
+
+	fz_new_stext_page_from_display_list
+
+	fz_new_story
+
+	fz_place_story
+
+	fz_draw_story
+
+	fz_drop_story
+
+	pdf_subset_fonts
+
+	fz_new_stext_device
+
+	fz_rect_from_quad
+
+	fz_new_outline
+
+	;pdf_parse_file_spec
+
+
+
+	fz_drop_document
+
+	fz_needs_password
+
+	fz_count_pages
+
+	fz_load_links
+
+	fz_has_permission
+
+	fz_new_stext_page_from_page
+
+	pdf_dict_geta
+
+
+	pdf_page_from_fz_page
+
+	fz_convert_pixmap_samples
+
+	fz_new_display_list_from_page
+
+	fz_set_warning_callback
+
+	fz_set_error_callback
+	fz_set_stddbg
+
+	fz_new_buffer_from_shared_data
+
+	pdf_update_annot
+
+	pdf_dict_put_drop
+
+	pdf_add_page
+
+	pdf_add_image
+
+	pdf_new_text_string
+
+	fz_new_buffer_from_copied_data
+
+	pdf_new_graft_map
+
+	pdf_drop_graft_map
+
+	pdf_graft_mapped_page
+
+	pdf_bake_document
+
+	pdf_rearrange_pages
+
+	pdf_graft_mapped_object
+
+
+
+
+	pdf_is_embedded_file
+
+	fz_new_image_from_svg
+	fz_new_display_list_from_svg
+
+	destroy_system_font_list
+
+	pdf_doc_was_linearized
+
+
+
+
+
+
+
+
+
+
+
+
+
+	fz_keep_buffer
+
+	fz_drop_buffer
+
+	fz_buffer_storage
+
+	fz_new_buffer
+	fz_append_data
+
+	fz_new_buffer_from_data
+
+
+
+
+
+	fz_colorspace_n
+
+
+	fz_device_rgb
+
+	fz_device_bgr
+
+	fz_device_cmyk
+
+
+
+
+
+	fz_convert_color
+
+
+
+
+
+
+
+	fz_compressed_image_buffer
+
+	fz_unwrap_display_list_image
+
+
+
+
+
+	fz_var_imp
+
+	fz_push_try
+
+	fz_rethrow
+
+	fz_caught_message
+
+	fz_caught
+
+
+	fz_flush_warnings
+
+	fz_new_context_imp
+
+	fz_clone_context
+
+	fz_drop_context
+
+
+	fz_set_aa_level
+
+	fz_malloc
+
+
+	fz_strdup
+
+	fz_free
+
+	fz_malloc_no_throw
+
+
+	fz_md5_init
+
+	fz_md5_update
+
+	fz_md5_final
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+	fz_begin_page
+
+	fz_end_page
+
+	fz_fill_path
+
+	fz_stroke_path
+
+
+
+	fz_fill_text
+
+	fz_stroke_text
+
+
+
+
+
+
+	fz_fill_image
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+	fz_graphics_min_line_width
+
+	fz_set_graphics_min_line_width
+
+	fz_drop_device
+
+	fz_enable_device_hints
+
+
+
+
+	fz_new_draw_device
+
+
+
+	fz_new_display_list
+
+	fz_new_list_device
+
+	fz_run_display_list
+
+	fz_keep_display_list
+
+	fz_drop_display_list
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+	fz_load_system_font
+
+	fz_lookup_builtin_font
+
+
+
+
+
+
+
+	fz_drop_font
+
+
+
+
+
+
+	fz_advance_glyph
+
+	fz_encode_character
+
+
+
+
+
+	fz_purge_glyph_cache
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+	fz_drop_image
+
+	fz_keep_image
+
+	fz_new_image_from_pixmap
+
+	fz_new_image_from_buffer
+
+
+
+
+
+
+
+
+
+
+
+
+
+	fz_drop_link
+
+	;fz_free_link_dest
+
+
+
+	fz_concat
+
+	fz_scale
+
+	fz_pre_scale
+
+
+
+	fz_rotate
+
+
+	fz_translate
+
+	fz_pre_translate
+
+	fz_invert_matrix
+
+
+	fz_matrix_expansion
+
+	fz_intersect_rect
+
+
+	fz_union_rect
+
+
+	fz_round_rect
+
+
+	fz_expand_rect
+
+	fz_include_point_in_rect
+
+
+	fz_transform_point
+	fz_transform_quad
+
+
+
+	fz_transform_rect
+
+
+
+
+
+
+	fz_drop_outline
+
+
+
+	fz_new_output
+
+	fz_new_output_with_buffer
+
+	fz_close_output
+
+
+
+	fz_new_path
+
+
+	fz_moveto
+
+	fz_lineto
+
+	fz_curveto
+
+
+
+	fz_closepath
+
+	fz_drop_path
+
+
+
+	fz_bound_path
+
+	fz_walk_path
+
+	fz_adjust_rect_for_stroke
+
+
+
+
+	fz_drop_stroke_state
+
+
+
+	fz_clone_stroke_state
+
+
+
+
+	fz_new_pixmap
+
+	fz_new_pixmap_with_bbox
+
+	fz_new_pixmap_with_data
+
+	fz_new_pixmap_with_bbox_and_data
+
+
+	fz_drop_pixmap
+
+	fz_pixmap_colorspace
+
+
+
+	fz_clear_pixmap_with_value
+
+
+	fz_clear_pixmap
+
+
+
+
+
+	fz_convert_pixmap
+
+
+
+
+
+	fz_scale_pixmap
+
+
+
+
+
+
+
+
+
+
+
+
+
+	fz_bound_shade
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+	fz_open_file_w
+
+
+	fz_open_buffer
+
+
+	fz_drop_stream
+
+	fz_tell
+
+	fz_seek
+
+
+	fz_read_all
+	fz_read
+
+
+
+
+
+
+
+
+
+
+	fz_cleanname
+
+	fz_chartorune
+
+	fz_runetochar
+
+
+
+
+
+
+
+
+	fz_free_argv
+
+
+	fz_bound_text
+
+
+
+
+	fz_open_directory
+
+
+	fz_open_archive_with_stream
+	fz_try_open_archive_entry
+	fz_epub_narration_archive
+	fz_epub_fragment_rects
+	fz_epub_link_paragraph
+
+
+
+	fz_read_archive_entry
+
+	fz_drop_archive
+
+
+
+
+
+	fz_parse_xml
+	fz_xml_root
+	fz_xml_find
+	fz_xml_find_down
+	fz_xml_find_next
+	fz_xml_find_down_match
+	fz_xml_find_dfs_top
+	fz_xml_find_next_dfs_top
+	fz_xml_att_eq
+
+
+	fz_xml_next
+
+	fz_xml_up
+
+	fz_xml_down
+
+
+	fz_xml_tag
+
+	fz_xml_att
+
+	fz_xml_text
+
+
+
+
+
+
+
+
+
+; MuPDF exports
+
+
+
+	pdf_first_annot
+
+	pdf_next_annot
+
+	pdf_bound_annot
+
+	pdf_annot_type
+
+	pdf_annot_has_author
+
+	pdf_annot_author
+
+	pdf_set_annot_author
+
+	pdf_annot_border
+
+
+	pdf_annot_color
+
+	pdf_set_annot_color
+
+	pdf_annot_opacity
+
+	pdf_set_annot_opacity
+
+	pdf_annot_interior_color
+
+	pdf_set_annot_interior_color
+
+	pdf_annot_has_icon_name
+
+	pdf_annot_icon_name
+
+	pdf_set_annot_icon_name
+
+	pdf_annot_rect
+
+	pdf_set_annot_rect
+
+	pdf_set_annot_stamp_image
+
+	pdf_sumatra_text_stamp_size
+
+	pdf_annot_stamp_image_obj
+
+	pdf_annot_flags
+
+
+	pdf_annot_contents
+
+	pdf_set_annot_contents
+
+	pdf_annot_line
+
+	pdf_set_annot_line
+
+	pdf_annot_vertex_count
+
+	pdf_annot_vertex
+
+	pdf_set_annot_vertices
+
+	pdf_annot_ink_list_count
+
+	pdf_annot_ink_list_stroke_count
+
+	pdf_annot_ink_list_stroke_vertex
+
+	pdf_set_annot_ink_list
+
+	pdf_annot_line_ending_styles
+
+
+
+	pdf_annot_modification_date
+
+	pdf_set_annot_modification_date
+
+	pdf_annot_default_appearance
+
+	pdf_set_annot_default_appearance
+
+
+
+	pdf_annot_quadding
+
+	pdf_set_annot_quadding
+
+	pdf_annot_rich_defaults
+
+	pdf_set_annot_rich_defaults
+
+	pdf_clear_annot_quad_points
+
+
+	pdf_annot_quad_point_count
+
+	pdf_annot_quad_point
+
+	pdf_set_annot_quad_points
+
+	pdf_update_annot
+
+	pdf_create_annot
+
+	pdf_delete_annot
+
+	pdf_run_annot
+
+	pdf_parse_link_dest
+
+	pdf_parse_link_action
+
+	pdf_new_link
+
+	pdf_lookup_dest
+
+	pdf_lookup_name
+
+	pdf_load_name_tree
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+	pdf_crypt_version
+
+	pdf_crypt_revision
+
+
+
+	pdf_crypt_key
+
+
+	pdf_open_document
+
+	pdf_open_document_with_stream
+
+	pdf_drop_document
+
+	pdf_specifics
+
+	pdf_needs_password
+
+	pdf_authenticate_password
+
+
+
+	pdf_create_document
+
+	pdf_insert_page
+
+
+
+	pdf_page_write
+	pdf_create_link
+	pdf_new_outline_iterator
+	pdf_new_uri_from_explicit_dest
+	pdf_new_dest_from_link
+	pdf_parse_write_options
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+	pdf_enable_js
+	pdf_set_doc_event_callback
+	pdf_access_alert_event
+	pdf_access_exec_menu_item_event
+	pdf_access_launch_url_event
+	pdf_access_mail_doc_event
+
+
+
+
+	pdf_new_int
+
+
+
+	pdf_new_string
+
+	pdf_new_indirect
+
+	pdf_new_array
+
+	pdf_new_dict
+
+
+
+
+	pdf_copy_dict
+
+	pdf_keep_obj
+
+	pdf_drop_obj
+
+
+	pdf_is_bool
+
+	pdf_is_int
+
+
+
+	pdf_is_name
+
+	pdf_is_string
+
+	pdf_is_array
+
+	pdf_is_dict
+
+	pdf_is_indirect
+
+	pdf_is_stream
+
+	pdf_objcmp
+
+
+	pdf_mark_obj
+
+	pdf_unmark_obj
+
+
+
+
+
+
+	pdf_to_bool
+
+	pdf_to_int
+
+
+	pdf_to_name
+
+	pdf_to_str_buf
+
+	pdf_to_str_len
+
+	pdf_to_num
+
+
+	pdf_array_len
+
+	pdf_array_get
+
+
+	pdf_array_push
+
+	pdf_array_push_drop
+
+
+
+
+
+	pdf_dict_len
+
+	pdf_dict_get_key
+
+	pdf_dict_get_val
+
+	pdf_dict_get
+	pdf_dict_get_rect
+	pdf_dict_get_text_string
+
+	pdf_dict_gets
+
+	pdf_dict_getp
+
+	pdf_dict_getsa
+
+	pdf_dict_put
+
+	pdf_dict_puts
+
+	pdf_dict_puts_drop
+
+
+
+	pdf_dict_del
+
+
+
+
+
+	pdf_obj_parent_num
+
+
+
+
+
+
+
+
+	pdf_write_document
+
+	pdf_count_layers
+
+	pdf_layer_name
+
+	pdf_layer_is_enabled
+
+	pdf_enable_layer
+
+	pdf_count_layer_config_ui
+
+	pdf_layer_config_ui_info
+
+	pdf_toggle_layer_config_ui
+
+	pdf_lookup_page_number
+
+	pdf_count_pages
+
+	pdf_lookup_page_obj
+
+	pdf_load_page
+
+
+	pdf_bound_page
+
+
+	pdf_run_page_with_usage
+
+	pdf_run_page_contents
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+	pdf_load_image
+
+
+
+
+	pdf_new_xobject
+	pdf_new_sanitize_filter
+	pdf_filter_page_contents
+
+
+
+
+
+
+
+
+
+	pdf_resolve_indirect
+
+
+
+	pdf_load_stream
+
+	pdf_load_stream_or_string_as_utf8
+
+
+
+	pdf_set_load_external_stream_fn
+
+
+
+
+
+
+	pdf_trailer
+
+
+
+
+
+
+	pdf_drop_document
+
+
+
+; MuXPS exports
+
+
+
+
+
+
+
+	;xps_bound_page
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+; djvudec exports (required for EngineDjvuDec, ext/djvudec)
+
+
+
+	djvu_init
+
+	djvu_ctx_new
+
+	djvu_ctx_free
+
+	djvu_ctx_set_cache_per_page
+
+
+
+
+	djvu_ctx_set_bgr
+
+
+	djvu_abort_init
+
+	djvu_abort_request
+
+	djvu_doc_open
+
+	djvu_doc_close
+
+	djvu_doc_page_count
+
+	djvu_doc_page_info
+
+	djvu_doc_drop_page_cache
+
+	djvu_doc_page_cache_size
+
+	djvu_page_get_type
+
+
+	djvu_page_render_info
+
+
+
+	djvu_page_render_into_abortable
+
+
+	djvu_doc_page_id
+
+	djvu_doc_page_title
+
+	djvu_doc_page_by_name
+
+	djvu_page_text_get_zones
+
+	djvu_text_zones_destroy
+
+	djvu_doc_outline
+
+	djvu_outline_destroy
+
+	djvu_page_get_links
+
+	djvu_page_links_destroy
+
+
+
+; zlib exports (required for ZipUtil, PsEngine, PdfCreator)
+
+
+
+	crc32
+
+	deflate
+
+	deflateEnd
+
+
+	deflateInit2_
+
+	gzclose
+
+	gzerror
+
+	gzopen
+
+	gzopen_w
+
+
+	gzread
+
+	gzseek
+
+	gztell
+
+	inflate
+
+	inflateEnd
+
+
+	inflateInit2_
+
+
+
+
+
+; LzmaDecode / x86_Convert are NOT exported: LzmaSimpleArchive links them into
+; SumatraPDF.exe (and base) so the installer can extract libsumatrapdf.dll without
+; calling into the delay-loaded DLL.
+
+; libwebp exports (needed for WebpReader)
+
+
+
+	WebPDecodeBGRAInto
+
+	WebPGetInfo
+	WebPDecodeRGBInto
+	WebPDecodeRGBAInto
+	WebPGetFeaturesInternal
+
+
+
+; jxldec exports (needed for JxlReader)
+
+	jxl_ctx_new
+	jxl_ctx_free
+	jxl_ctx_set_bgr
+	jxl_ctx_set_srgb_output
+	jxl_decode
+	jxl_image_destroy
+	jxl_doc_open
+	jxl_doc_close
+	jxl_doc_info
+	jxl_frame_render_info
+	jxl_frame_render_into
+
+
+
+; heicdec exports (needed for AvifReader)
+
+	heic_ctx_new
+	heic_ctx_free
+	heic_doc_open
+	heic_doc_close
+	heic_doc_decode
+	heic_image_destroy
+	heic_doc_exif
+	heic_free
+
+	; gumbo-parser (used by EngineImages for ComicInfo.xml,
+
+	; ChmFile for TOC/index parsing)
+
+	gumbo_parse_with_options
+
+
+	gumbo_destroy_output_iter
+
+
+	gumbo_normalized_tagname
+
+	gumbo_get_attribute
+
+
+
+; pdf signature + form widgets (needed by EngineMupdf::GetProperties
+
+; signature reporting)
+
+
+
+	pdf_count_signatures
+
+	pdf_enable_journal
+
+	pdf_begin_operation
+
+	pdf_end_operation
+
+	pdf_abandon_operation
+
+	pdf_undoredo_state
+
+	pdf_undo
+
+	pdf_redo
+
+	pdf_first_widget
+
+	pdf_next_widget
+
+	pdf_widget_type
+
+	pdf_toggle_widget
+
+	pdf_update_page
+
+	pdf_button_field_on_state
+
+	pdf_set_field_value
+
+	pdf_name_eq
+
+
+	pdf_annot_field_value
+
+
+	pdf_set_text_field_value
+
+
+	pdf_set_choice_field_value
+
+	pdf_choice_widget_options
+
+
+
+	pdf_text_widget_max_len
+
+
+
+
+	pdf_check_certificate
+
+	pdf_check_digest
+
+	pdf_signature_contents
+
+	pdf_walk_tree
+
+	pdf_signature_get_signatory
+
+	pdf_signature_drop_distinguished_name
+
+	pdf_signature_format_distinguished_name
+
+	pdf_signature_is_signed
+
+	pdf_signature_error_description
+
+	pdf_signature_incremental_change_since_signing
+	pdf_classify_signing_updates
+
+	pdf_drop_verifier
+
+	pdf_to_text_string
+
+
+
+
+; pkcs7-windows (Windows CryptoAPI verifier backend)
+
+	pkcs7_windows_new_verifier
+	pkcs7_windows_inspect
+	pkcs7_windows_check_chain
+	pkcs7_windows_verify_ts
+	pkcs7_windows_rev_new
+	pkcs7_windows_rev_free
+	pkcs7_windows_rev_add_crl
+	pkcs7_windows_rev_add_ocsp
+	pkcs7_windows_fetch_revocation
+	pdf_signature_hash_bytes
+	pdf_to_int64
+	pkcs7_windows_sig_info_free
+
+; signing a pdf (PdfSign.cpp): reading the certificate + filling in a
+; signature field
+
+	pkcs7_windows_read_pfx
+	pkcs7_windows_read_store
+	pdf_drop_signer
+	pdf_sign_signature
+	pdf_create_signature_widget
+	pdf_widget_is_signed
+	pdf_load_field_name
+	pdf_keep_annot
+
+; cmark-gfm exports (required for MarkdownToc; also used by mupdf md.c).
+; Keep the cmark-gfm static-lib project; link it only into mupdf/libsumatrapdf.dll
+; and re-export these so SumatraPDF.exe does not carry a second copy.
+
+	cmark_consolidate_text_nodes
+	cmark_find_syntax_extension
+	cmark_get_default_mem_allocator
+	cmark_gfm_core_extensions_ensure_registered
+	cmark_gfm_extensions_is_math
+	cmark_gfm_heading_slug
+	cmark_iter_free
+	cmark_iter_get_node
+	cmark_iter_new
+	cmark_iter_next
+	cmark_node_append_child
+	cmark_node_first_child
+	cmark_node_free
+	cmark_node_get_heading_level
+	cmark_node_get_literal
+	cmark_node_get_type
+	cmark_node_get_url
+	cmark_node_insert_before
+	cmark_node_new
+	cmark_node_next
+	cmark_node_parent
+	cmark_node_set_literal
+	cmark_node_set_on_enter
+	cmark_node_set_url
+	cmark_parser_attach_syntax_extension
+	cmark_parser_feed
+	cmark_parser_finish
+	cmark_parser_free
+	cmark_parser_get_syntax_extensions
+	cmark_parser_new
+	cmark_render_html
+
+; libarchive exports (required for base/Archive.cpp). Keep the libarchive
+; static-lib project; link it only into mupdf/libsumatrapdf.dll (and static EXE)
+; and re-export these so SumatraPDF.exe / PdfFilter / PdfPreview do not carry
+; a second copy.
+
+	archive_entry_filetype
+	archive_entry_mtime
+	archive_entry_pathname
+	archive_entry_pathname_utf8
+	archive_entry_size
+	archive_format
+	archive_read_add_passphrase
+	archive_read_data
+	archive_read_data_skip
+	archive_read_free
+	archive_read_has_encrypted_entries
+	archive_read_new
+	archive_read_next_header
+	archive_read_open_filename_w
+	archive_read_open_memory
+	archive_read_support_filter_all
+	archive_read_support_format_all
+
+; unrar exports (required for base/Archive.cpp RAR fallback). Keep the unrar
+; static-lib project; link it only into libsumatrapdf.dll (and static EXE) and
+; re-export these so SumatraPDF.exe / PdfFilter / PdfPreview do not carry a
+; second copy. Functions are PASCAL (stdcall); .def names stay undecorated.
+
+	RAROpenArchiveEx
+	RARCloseArchive
+	RARReadHeaderEx
+	RARProcessFile
+
+; chmdec exports (required for ChmFile / -dump-chm). Keep the chmdec static-lib
+; project; link it only into libsumatrapdf.dll (and static EXE) and re-export these
+; so SumatraPDF.exe / PdfFilter / PdfPreview do not carry a second copy.
+
+	chm_ctx_new
+	chm_ctx_free
+	chm_open
+	chm_read_entry
+	chm_get_entries
+
+; the raw LZX decompressor inside chmdec, used by LitDoc.cpp (.lit sections)
+
+	LZXinit
+	LZXteardown
+	LZXreset
+	LZXdecompress
+
+; msdes exports used by LitDoc.cpp to unseal .lit DRM1 content
+
+	deskey
+	des

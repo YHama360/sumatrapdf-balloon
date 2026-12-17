@@ -1,0 +1,767 @@
+/* Copyright 2022 the SumatraPDF project authors (see AUTHORS file).
+   License: GPLv3 */
+
+// ng: the search half of orig's SearchAndDDE.cpp - find-as-you-type, the
+// interactive find worker (FindThread), the full-document match counter
+// (CountThread), the all-match highlights, inverse search and the
+// forward-search mark. The DDE command grammar below runs everywhere; the
+// DDE window messages stay Windows only. `Gfx*` is
+// `gpui::PaintCtx*` and the debounce / progress timers are the shell's tick.
+
+#include "gui/GpuiBridge.h"
+#include "base/UITask.h"
+#include "base/Timer.h"
+#include "base/File.h"
+#if OS_WIN
+#include "base/Win.h"
+#include "base/ScopedWin.h"
+#endif
+
+#include "gui/UIModels.h"
+
+#include "Settings.h"
+#include "DisplayMode.h"
+#include "DocController.h"
+#include "EngineBase.h"
+#include "AppSettings.h"
+#include "ChmModel.h"
+#include "MarkdownModel.h"
+#include "DisplayModel.h"
+#include "ProgressUpdateUI.h"
+#include "TextSelection.h"
+#include "TextSearch.h"
+#include "Notifications.h"
+#include "SumatraPDF.h"
+#include "MainWindow.h"
+#include "AIChatTypes.h"
+#include "WindowTab.h"
+#include "Commands.h"
+#include "Version.h"
+#include "SumatraConfig.h"
+#include "ExplorerQuickLook.h"
+#include "Tabs.h"
+#include "Selection.h"
+#include "PdfSync.h"
+#include "AppTools.h"
+#include "base/Launch.h"
+#include "FindBar.h"
+#include "FindWindow.h"
+#include "Favorites.h"
+#include "Translations.h"
+#include "gui/AppShell.h"
+#include "VirtualDesktop.h"
+#include "SearchAndDDE.h"
+#include "gui/DocCanvas.h"
+#include "SearchAndDDECommon.h"
+#include "Toolbar.h"
+
+#include "SumatraLog.h"
+
+const StrVec& FindHistory() {
+    return gFindHistory;
+}
+
+// update the find bar's "n / m" status from the current in-page match and the
+// all-pages sweep
+// ng's results list reads the current match on every frame
+void BrowserFindStatusShown(MainWindow*) {}
+
+void FindFirst(MainWindow* win) {
+    // Only open/focus the find UI here. The search-start favorite ("/") is set
+    // when a real search begins (non-empty term in FindTextOnThread /
+    // BrowserFindStartSearch), not merely when the find box is opened
+    // (issue #5862 / #5726).
+    if (!win) {
+        return;
+    }
+    bool hadFindFocus = IsFindEditFocused(win);
+    if (!hadFindFocus) {
+        win->searchStartMarked = false;
+    }
+
+    if (BrowserFindCtrl(win)) {
+        // chm / markdown in a webview: our own find bar drives the search
+        // inside the webview
+        ShowFindBar(win);
+        FocusFindEditSelectAll(win);
+        return;
+    }
+
+    if (!win->AsFixed() || !NeedsFindUI(win)) {
+        return;
+    }
+
+    DisplayModel* dm = win->AsFixed();
+
+    // show the floating Chrome-style find bar (creates it lazily if needed)
+    ShowFindBar(win);
+
+    // If focus was in the document (not find bar), copy selected text
+    // to find edit only if it's different from current text. Setting the text
+    // triggers find-as-you-type via the bar's onTextChanged handler.
+    if (!hadFindFocus && len(dm->textSelection->result) > 0) {
+        TempStr selection = dm->textSelection->ExtractTextTemp(StrL(" "));
+        selection.len -= str::NormalizeWSInPlace(selection);
+        if (len(selection) > 0) {
+            TempStr current = FindEditTextTemp(win);
+            if (!str::EqI(selection, current)) {
+                AbortFinding(win, false);
+                dm->textSearch->SetLastResult(dm->textSelection);
+                FindEditSetText(win, selection);
+            }
+        }
+    }
+
+    FocusFindEditSelectAll(win);
+    HighlightRestoredFindTerm(win);
+}
+
+TempStr FindPagesEditTextTemp(MainWindow* win) {
+    return win->findPagesEdit ? str::DupTemp(FromGpui(gp::InputValue(win->findPagesEdit))) : TempStr{};
+}
+
+// find-as-you-type: called when the find bar's edit text changes. Instead of
+// searching on every keystroke, (re)arm a debounce timer; the search starts a
+// short while after the user stops typing (issue #4626).
+void OnFindBarTextChanged(MainWindow* win) {
+    if (!win->IsDocLoaded() || !NeedsFindUI(win)) {
+        return;
+    }
+    TempStr s = FindEditTextTemp(win);
+    if (len(s) == 0) {
+        AbortFinding(win, true); // also cancels a pending debounce timer
+        DocController* md = BrowserFindCtrl(win);
+        if (md) {
+            md->FindClear(); // remove the highlights in the webview
+        }
+        ClearSearchResult(win);
+        FindBarSetStatus(win, StrL(""));
+        ClearFindMatches(win);
+        return;
+    }
+    int nChars = FindEditTextLen(win);
+    int delay = FindDebounceDelayMs(nChars);
+    // re-arming replaces the previous countdown, so each keystroke restarts it
+    win->findDebounce.Arm(delay);
+}
+
+// the shell's tick: runs the deferred search once the countdown expires
+void FindDebounceTick(MainWindow* win, int elapsedMs) {
+    if (!win->findDebounce.Tick(elapsedMs)) {
+        return;
+    }
+    if (!win->IsDocLoaded() || !NeedsFindUI(win)) {
+        return;
+    }
+    if (FindEditTextLen(win) > 0) {
+        StartIncrementalFind(win);
+    }
+}
+
+bool FindDebouncePending(MainWindow* win) {
+    return win->findDebounce.IsArmed();
+}
+
+// ng's find buttons read the find state on every frame
+void FindSetToolbarBusy(MainWindow*, bool) {}
+
+void FindWindowDocChanged(MainWindow*) {}
+
+void FindResultsInstalled(MainWindow* win, bool) {
+    FindWindowRefreshResults(win);
+}
+
+void FindCountShown(MainWindow* win) {
+    AppShellInvalidate(win);
+}
+
+void FindStatusChanged(MainWindow* win) {
+    AppShellInvalidate(win);
+}
+
+void UpdateFindStatus(UpdateFindStatusData* d) {
+    AutoDelete delData(d);
+
+    auto* win = d->win;
+    if (!IsMainWindowValidAndNotClosing(win) || AtomicBoolGet(&win->findCancelled)) {
+        return;
+    }
+    if (!d->showProgress && d->firstPage) {
+        // The first report is the page being searched. Cancelling there drops
+        // its match. Stop only when a later page is reported; the count thread
+        // still scans the whole document.
+        if (*d->firstPage == 0) {
+            *d->firstPage = d->current;
+        } else if (d->current != *d->firstPage) {
+            AtomicBoolSet(&win->findCancelled, true);
+        }
+    }
+    // explicit Find Next/Prev (showProgress): keep going to completion. There's
+    // no progress notification now -- the n/m counter is the only feedback.
+}
+
+// ---- find bar "n / m" match counter ----------------------------------------
+//
+// We show the position of the current match among all matches in the document.
+// Counting all matches requires a full-document scan, so it runs on a background
+// thread and the per-match positions are cached: prev/next (which don't change
+// the term) recompute the index instantly from the cache, and a new scan only
+// runs when the search term or match-case option changes.
+
+// cancel a pending debounced find-as-you-type search
+void CancelPendingFind(MainWindow* win) {
+    win->findDebounce.Cancel();
+}
+
+// ng: orig's win->canvasRc is the canvas HWND's client rect, i.e. the origin
+// of document coordinates. Here canvasRc sits below the menu bar and the tab
+// strip, so the clip for document coordinates is the viewport.
+static Rect CanvasClipRc(DisplayModel* dm) {
+    return Rect(Point(), dm->GetViewPort().Size());
+}
+
+// the canvas area find marks are clipped to
+Rect FindPaintClipRc(MainWindow*, DisplayModel* dm) {
+    return CanvasClipRc(dm);
+}
+
+// --- the forward-search mark (step 18) --------------------------------------
+
+// ng: orig's kHideFwdSearchMarkTimerID handler in Canvas.cpp
+void ForwardSearchMarkTick(MainWindow* win, int elapsedMs) {
+    if (!win || !win->fwdSearchMark.hide.Tick(elapsedMs)) {
+        return;
+    }
+    win->fwdSearchMark.hideStep++;
+    if (win->fwdSearchMark.hideStep >= kHideFwdSearchMarkSteps) {
+        win->fwdSearchMark.show = false;
+    } else {
+        win->fwdSearchMark.hide.Arm(kHideFwdSearchMarkDecayIntervalInMs);
+    }
+    AppShellInvalidate(win);
+}
+
+// ng: orig's kFindFlashTimerID handler in Canvas.cpp
+void FindFlashTick(MainWindow* win, int elapsedMs) {
+    if (!win || !win->findFlash.next.Tick(elapsedMs)) {
+        return;
+    }
+    if (FindFlashStep(win)) {
+        win->findFlash.next.Arm(kFindFlashIntervalMs);
+    }
+    AppShellInvalidate(win);
+}
+
+void ArmFindFlashTimer(MainWindow* win, int delayMs) {
+    win->findFlash.next.Arm(delayMs);
+}
+
+// starts fading the forward search mark after delayMs
+void HideFwdSearchMarkAfter(MainWindow* win, int delayMs) {
+    win->fwdSearchMark.hide.Arm(delayMs);
+}
+
+// Show the result of a PDF forward-search synchronization (initiated by a DDE
+// command or by -forward-search)
+void ShowForwardSearchResult(MainWindow* win, Str fileName, int line, int /* col */, int ret, int page,
+                             Vec<Rect>& rects) {
+    ReportIf(!win->AsFixed());
+    DisplayModel* dm = win->AsFixed();
+    VecReset(win->fwdSearchMark.rects);
+    const PageInfo* pi = dm->GetPageInfo(page);
+    if ((ret == PDFSYNCERR_SUCCESS) && (len(rects) > 0) && (nullptr != pi)) {
+        // remember the position of the search result for drawing the rect later on
+        win->fwdSearchMark.rects = rects;
+        win->fwdSearchMark.page = page;
+        win->fwdSearchMark.show = true;
+        win->fwdSearchMark.hideStep = 0;
+        win->fwdSearchMark.hide.Cancel();
+        if (!gSettings->forwardSearch.highlightPermanent) {
+            win->fwdSearchMark.hide.Arm(kHideFwdSearchMarkDelayInMs);
+        }
+
+        // Scroll to show the overall highlighted zone
+        Rect overallrc = rects[0];
+        for (int i = 1; i < len(rects); i++) {
+            overallrc = overallrc.Union(rects[i]);
+        }
+        Vec<TextSel> res;
+        VecAppend(res, TextSel{page, overallrc, {}});
+        if (!dm->PageVisible(page)) {
+            win->ctrl->GoToPage(page, true);
+        }
+        dm->ShowResultRectToScreen(&res);
+        AppShellInvalidate(win);
+        // ng: orig restores the frame when it is minimized (IsIconic)
+        AppShellActivateWindow(win);
+        return;
+    }
+
+    TempStr buf = ForwardSearchFailTextTemp(ret, fileName, line, page);
+    if (buf) {
+        NotificationCreateArgs args{};
+        args.win = win;
+        // the text embeds a file name read from the .synctex / .pdfsync file
+        args.plainText = true;
+        args.msg = buf;
+        ShowNotification(args);
+    }
+}
+
+// ng: what the scripted tests read back instead of driving orig's -dbg-control
+TempStr FindStateResultTemp(MainWindow* win) {
+    str::Builder out;
+    if (!win) {
+        out.Append(StrL("no-window\n"));
+        return ToStrTemp(out);
+    }
+    DisplayModel* dm = win->AsFixed();
+    TextSearch* ts = dm ? dm->textSearch : nullptr;
+    out.Append(fmt("visible=%d text=%s status=%s\n", IsFindBarVisible(win) ? 1 : 0, FindEditTextTemp(win),
+                   win->findBar ? win->findBar->status : Str{}));
+    out.Append(fmt("matchCase=%d matchWholeWord=%d matches=%d countValid=%d\n", win->findMatchCase ? 1 : 0,
+                   win->findMatchWholeWord ? 1 : 0, len(win->findMatches), win->findCountValid ? 1 : 0));
+    out.Append(fmt("editDx=%d\n", win->findBar ? win->findBar->editDx : 0));
+    if (ts) {
+        out.Append(fmt("current=page %d glyph %d rects %d\n", ts->startPage, ts->startGlyph, len(ts->result)));
+    }
+    // page of the active hit (0: none), whether a search is still running
+    // and the page in view (orig's TestFindUiState fields)
+    int hitPage = (ts && len(ts->result) > 0) ? ts->result[0].pageNo : 0;
+    bool busy = win->findThread || win->findCountThread || FindDebouncePending(win);
+    int page = win->ctrl ? win->ctrl->CurrentPageNo() : 0;
+    out.Append(fmt("hitPage=%d busy=%d page=%d\n", hitPage, busy ? 1 : 0, page));
+    return ToStrTemp(out);
+}
+
+// ─── DDE command grammar (orig's). Window messages stay Windows-only. ───
+
+MainWindow* WindowFromHwnd(HWND hwnd) {
+#if OS_WIN
+    return AppShellWindowFromHwnd(hwnd);
+#else
+    (void)hwnd;
+    return len(gWindows) > 0 ? gWindows[0] : nullptr;
+#endif
+}
+
+// ng: orig tracks the window the user last worked in with gLastActiveFrameHwnd;
+// here the foreground window answers the same question
+MainWindow* LastActiveWindow() {
+#if OS_WIN
+    MainWindow* win = AppShellWindowFromHwnd(GetForegroundWindow());
+    if (!win && len(gWindows) > 0) {
+        win = gWindows[0];
+    }
+    return win;
+#else
+    return len(gWindows) > 0 ? gWindows[0] : nullptr;
+#endif
+}
+
+// the window an Open with newWindow set should land in: an existing empty one,
+// or a brand new one. An empty window must be on the current virtual desktop: a
+// new-window request exists to avoid a desktop switch (#5630), in every
+// OpenOnOtherDesktop mode. Under move, an empty window elsewhere is pulled here.
+static MainWindow* WindowForNewWindowOpen() {
+    MainWindow* elsewhere = nullptr;
+    for (MainWindow* w : gWindows) {
+        if (HasOpenedDocuments(w)) {
+            continue;
+        }
+        if (IsWinOnCurrentDesktop(w)) {
+            return w;
+        }
+        elsewhere = w;
+    }
+    if (elsewhere && BringWinHere(elsewhere)) {
+        return elsewhere;
+    }
+    return CreateAndShowMainWindow(nullptr);
+}
+
+// Window to load a new document into: the last active one, unless focusing it
+// would switch desktops; then another window here, the last active one pulled
+// here (move), or a new window (copy).
+static MainWindow* FindWinToLoadInto() {
+    MainWindow* last = LastActiveWindow();
+    if (!last || CanFocusWinHere(last)) {
+        return last;
+    }
+    for (MainWindow* w : gWindows) {
+        if (CanFocusWinHere(w)) {
+            return w;
+        }
+    }
+    if (BringWinHere(last)) {
+        return last;
+    }
+    return CreateAndShowMainWindow(nullptr);
+}
+
+/*
+Forward search (synchronization) DDE command
+
+[ForwardSearch(["<pdffilepath>",]"<sourcefilepath>",<line>,<column>[,<newwindow>, <setfocus>])]
+eg:
+[ForwardSearch("c:\file.pdf","c:\folder\source.tex",298,0)]
+
+if pdffilepath is provided, the file will be opened if no open window can be found for it
+if newwindow = 1 then a new window is created even if the file is already open
+if focus = 1 then the focus is set to the window
+*/
+
+/*
+Search DDE command
+
+[Search("<pdffile>","<search-term>")]
+Quotes inside the term/path are escaped as "" (standard DDE-style).
+*/
+
+/*
+Go to a page and select the search term, but only if it's found on that page
+(unlike Search, which keeps searching following pages and wraps around).
+
+[GotoPageWord("<pdffile>",<page>,"<search-term>")]
+*/
+
+/*
+Open file DDE Command
+
+[Open("<pdffilepath>"[,<newWindow>,<setFocus>,<forceRefresh>,<inCurrentTab>])]
+    newWindow, setFocus, forceRefresh, inCurrentTab are flags that can be 0 or 1 (set)
+if the flag is set to 1:
+    newWindow    : new window is created even if the file is already open
+    setFocus     : focus is set to the window
+    forceRefresh : reloads document
+    inCurrentTab : replaces document in current tab (if 0 loads in a new tab)
+                   if newWindow != 0 => ignored
+valid formats:
+    [Open("c:\file.pdf")]
+    [Open("c:\file.pdf",1,1,0)]
+    [Open("c:\file.pdf",1,1,0,1)]
+*/
+Str HandleOpenCmd(Str cmd, bool* ack) {
+    OpenDdeArgs open = ParseOpenDdeCmd(cmd);
+    if (!open.parsed) {
+        return {};
+    }
+    // not a TempStr: creating a window below renders, and rendering resets the temp arena
+    Str filePath = str::Dup(open.filePath);
+    defer {
+        str::Free(filePath);
+    };
+    int newWindow = open.newWindow;
+    int setFocus = open.setFocus;
+    int forceRefresh = open.forceRefresh;
+    int inCurrentTab = open.inCurrentTab;
+    Str next = open.next;
+    logf("HandleOpenCmd: '%s', newWindow: %d, setFocus: %d, forceRefresh: %d, inCurrentTab: %d\n", filePath, newWindow,
+         setFocus, forceRefresh, inCurrentTab);
+    // on startup this runs while the command line is still being opened, so
+    // queue the files and load them in sequence afterwards
+    if (gIsStartup) {
+        if (FindTabByFilePath(filePath)) {
+            return next;
+        }
+        AppendIfNotExists(&gDdeOpenOnStartup, filePath);
+        return next;
+    }
+
+    inCurrentTab = ApplyOpenNewWindow(newWindow, inCurrentTab);
+
+    bool focusTab = (newWindow == 0);
+
+    // intelligently pick a window or create one
+    MainWindow* win = nullptr;
+    int nWindows = len(gWindows);
+    if (newWindow > 0) {
+        win = WindowForNewWindowOpen();
+    }
+    bool doLoad = true;
+    if (!win) {
+        win = focusTab ? FindMainWindowToActivate(filePath) : FindMainWindowByFile(filePath, false);
+        if (win) {
+            doLoad = false;
+            if (!win->IsDocLoaded()) {
+                ReloadDocument(win, false);
+                forceRefresh = 0;
+            }
+        }
+    }
+    if (!win) {
+        win = (nWindows == 1 && CanFocusWinHere(gWindows[0])) ? gWindows[0] : FindWinToLoadInto();
+    }
+
+    if (doLoad) {
+        LoadReuse reuse = inCurrentTab ? LoadReuse::CurrentTab : LoadReuse::NewTab;
+        win = LoadDocument(win, filePath, LoadPrefs::Save, reuse);
+        if (!win) {
+            logf("HandleOpenCmd: LoadDocument() for '%s' failed\n", filePath);
+        }
+    }
+
+    if (win) {
+        if (forceRefresh) {
+            ReloadDocument(win, true);
+        }
+        if (setFocus) {
+            win->Focus();
+        }
+    }
+
+    *ack = true;
+    return next;
+}
+
+/*
+DDE command: jump to named destination in an already opened document.
+
+[GoToNamedDest("<pdffilepath>","<destination name>")]
+e.g.:
+[GoToNamedDest("c:\file.pdf", "chapter.1")]
+*/
+
+/*
+DDE command: jump to a page in an already opened document.
+
+[GoToPage("<pdffilepath>",<page number>)]
+
+eg: [GoToPage("c:\file.pdf",37)]
+*/
+
+/*
+Set view mode and zoom level DDE command
+
+[SetView("<filepath>", "<view mode>", <zoom level>[, <scrollX>, <scrollY>])]
+
+eg: [SetView("c:\file.pdf", "book view", -2)]
+
+use -1 for kZoomFitPage, -2 for kZoomFitWidth, -3 for kZoomFitContent, -6 for kZoomFitHeight
+*/
+
+/*
+Show the document in presentation or fullscreen mode, like -presentation /
+-fullscreen do for a file opened on the command line.
+
+[Presentation("<pdffile>")]
+[FullScreen("<pdffile>")]
+*/
+
+/*
+Open new window.
+
+[NewWindow]
+*/
+
+/*
+[GetFileState("<filepath>")]
+[GetFileState()]
+[GetFileState]
+Info about document <filepath>, or the currently viewed one when no path is
+given, as "key: value" lines. zoom is a percentage, or -1 = fit page,
+-2 = fit width, -3 = fit content, -6 = fit height (as in SetView).
+*/
+
+/*
+Handle all commands as defined in Commands.h
+eg: [CmdClose] or [CmdCreateAnnotHighlight #00ff00 openEdit]
+*/
+
+void DdeExecuteBegin() {}
+
+// [Open] / [GotoPageWord] / the rest of the DDE execute grammar.
+bool ExecuteDdeCmds(Str cmd) {
+    MainWindow* win = len(gWindows) > 0 ? gWindows[0] : nullptr;
+    HWND hwnd = nullptr;
+#if OS_WIN
+    hwnd = win ? AppShellNativeHwnd(win) : nullptr;
+#else
+    (void)win;
+#endif
+    return HandleExecuteCmds(hwnd, cmd);
+}
+
+#if OS_WIN
+
+// the window the user last worked in and the mouse cursor in its canvas, for
+// the shared [GetMousePos] request
+DisplayModel* DdeMousePosModel(Point* posOut) {
+    MainWindow* win = LastActiveWindow();
+    DisplayModel* dm = win ? win->AsFixed() : nullptr;
+    if (dm) {
+        *posOut = DocCanvasCursorPos(win);
+    }
+    return dm;
+}
+
+static void OpenManyCopyDataAsyncRun(OpenManyCopyDataAsync* d) {
+    MainWindow* win = d->newWindow ? WindowForNewWindowOpen() : AppShellWindowFromHwnd(d->hwnd);
+    if (!win) {
+        win = LastActiveWindow();
+    }
+    if (win) {
+        win->Focus();
+        for (Str path : d->paths) {
+            StartLoadDocument(win, path);
+        }
+    }
+    delete d;
+}
+
+static void OpenCopyDataAsyncRun(OpenCopyDataAsync* d) {
+    // Pick a target window the same way HandleOpenCmd would, then load. We are
+    // off the sender's clock: it already returned from SendMessageW.
+    MainWindow* win = nullptr;
+    // Under OpenOnOtherDesktop = move, pull the window already showing the
+    // document here instead of opening it twice (#5630 forces newWindow when
+    // every window is on another desktop).
+    bool activate = !d->newWindow || GetOtherDesktopOpen() == OtherDesktopOpen::Move;
+    if (activate) {
+        win = FindMainWindowToActivate(d->path);
+        if (win) {
+            // Already open: just focus (matches activateExisting).
+            win->Focus();
+            str::Free(d->path);
+            delete d;
+            return;
+        }
+    }
+    win = d->newWindow ? WindowForNewWindowOpen() : FindWinToLoadInto();
+    // Match the legacy DDE Open(..., setFocus=1) behavior used by
+    // shell/reuseInstance launches: opening into an existing instance should
+    // bring that window to the foreground.
+    if (win) {
+        win->Focus();
+        StartLoadDocument(win, d->path);
+    }
+
+    str::Free(d->path);
+    delete d;
+}
+
+LRESULT OnCopyData(HWND hwnd, WPARAM wp, LPARAM lp) {
+    COPYDATASTRUCT* cds = (COPYDATASTRUCT*)lp;
+    if (!cds || wp) {
+        return FALSE;
+    }
+
+    if (HandleExplorerQuickLookCopyData(cds)) {
+        return TRUE;
+    }
+
+    if (cds->dwData == kCopyDataOpen) {
+        // Simple-open fast path used by the reuseInstance handshake: the
+        // sibling SumatraPDF that Explorer just spawned is blocked in
+        // SendMessageW. Copy the path out, post an async task, return
+        // immediately so the sender unblocks and exits.
+        if (cds->cbData < sizeof(SumatraOpenCopyData) + 1) {
+            return FALSE;
+        }
+        const auto* data = (const SumatraOpenCopyData*)cds->lpData;
+        size_t pathMax = cds->cbData - sizeof(SumatraOpenCopyData);
+        // cbData includes the trailing NUL. Counting it makes the path miss
+        // the tab that is already open (issue #4576).
+        const char* pathS = (const char*)(const u8*)(data + 1);
+        size_t pathLen = strnlen_s(pathS, pathMax);
+        if (pathLen >= pathMax) {
+            return FALSE;
+        }
+        Str pathZ((char*)pathS, (int)pathLen);
+        // during startup the message pump can deliver COPYDATA opens; match
+        // HandleOpenCmd and queue them instead of racing the command line
+        if (gIsStartup) {
+            TempStr path = path::NormalizeTemp(pathZ);
+            if (!FindTabByFilePath(path)) {
+                AppendIfNotExists(&gDdeOpenOnStartup, path);
+            }
+            return TRUE;
+        }
+        auto* d = new OpenCopyDataAsync;
+        d->path = str::Dup(pathZ);
+        d->newWindow = data->newWindow;
+        auto fn = MkFunc0<OpenCopyDataAsync>(OpenCopyDataAsyncRun, d);
+        uitask::Post(fn, "OnCopyData/Open");
+        return TRUE;
+    }
+
+    if (cds->dwData == kCopyDataOpenMany) {
+        if (cds->cbData < sizeof(SumatraOpenManyCopyData) + 1) {
+            return FALSE;
+        }
+        const auto* data = (const SumatraOpenManyCopyData*)cds->lpData;
+        if (data->pathCount == 0) {
+            return FALSE;
+        }
+        const char* s = (const char*)(data + 1);
+        size_t bytesLeft = cds->cbData - sizeof(*data);
+        StrVec paths;
+        for (u32 i = 0; i < data->pathCount; i++) {
+            size_t pathLen = strnlen_s(s, bytesLeft);
+            if (pathLen >= bytesLeft) {
+                return FALSE;
+            }
+            paths.Append(Str(s, (int)pathLen));
+            s += pathLen + 1;
+            bytesLeft -= pathLen + 1;
+        }
+        if (gIsStartup) {
+            for (Str path : paths) {
+                TempStr normalized = path::NormalizeTemp(path);
+                if (!FindTabByFilePath(normalized)) {
+                    AppendIfNotExists(&gDdeOpenOnStartup, normalized);
+                }
+            }
+            return TRUE;
+        }
+        auto* d = new OpenManyCopyDataAsync;
+        d->paths = paths;
+        d->hwnd = hwnd;
+        d->newWindow = data->newWindow;
+        auto fn = MkFunc0<OpenManyCopyDataAsync>(OpenManyCopyDataAsyncRun, d);
+        uitask::Post(fn, "OnCopyData/OpenMany");
+        return TRUE;
+    }
+
+    if (cds->dwData == kCopyDataSettings) {
+        int cmdCch = (int)(cds->cbData / sizeof(WCHAR));
+        if (cmdCch == 0 || ((WCHAR*)cds->lpData)[cmdCch - 1] != 0) {
+            return FALSE;
+        }
+        // synchronous: the sender opens its files only after this returns
+        ApplySettingsFlagsFromCmdLine(WStr((WCHAR*)cds->lpData, cmdCch - 1));
+        return TRUE;
+    }
+
+    if (cds->dwData == kCopyDataDdeW) {
+        int cmdCch = (int)(cds->cbData / sizeof(WCHAR));
+        if (cmdCch == 0 || ((WCHAR*)cds->lpData)[cmdCch - 1] != 0) {
+            return FALSE;
+        }
+        WStr cmdW((WCHAR*)cds->lpData, cmdCch - 1);
+        // legacy DDE grammar: callers expect synchronous handling
+        TempStr cmd = ToUtf8Temp(cmdW);
+        bool didHandle = HandleExecuteCmds(hwnd, cmd);
+        return didHandle ? TRUE : FALSE;
+    }
+
+    return FALSE;
+}
+
+void LoadDdeOpenOnStartup(MainWindow* win) {
+    int n = len(gDdeOpenOnStartup);
+    if (n == 0) {
+        return;
+    }
+    logf("Loading %d documents queued by dde open\n", n);
+    SortNatural(&gDdeOpenOnStartup);
+    for (Str path : gDdeOpenOnStartup) {
+        if (FindTabByFilePath(path)) {
+            continue;
+        }
+        LoadDocument(win, path);
+    }
+    gDdeOpenOnStartup.Reset();
+}
+
+#endif // OS_WIN

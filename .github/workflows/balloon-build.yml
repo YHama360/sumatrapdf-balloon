@@ -1,0 +1,35 @@
+# Builds the portable SumatraPDF-static.exe with the balloon tool.
+# The exe is attached to the run as an artifact named "SumatraPDF-balloon".
+name: Build SumatraPDF (balloon)
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 120
+    steps:
+      - name: Check out source code
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Regenerate Visual Studio projects (adds BalloonTool.cpp)
+        run: .\bin\premake5.exe vs2022
+
+      - name: Set up MSBuild
+        uses: microsoft/setup-msbuild@v2
+        with:
+          vs-prerelease: true
+
+      - name: Build SumatraPDF-static.exe
+        run: msbuild vs2022\SumatraPDF.sln /t:SumatraPDF-static "/p:Configuration=Release;Platform=x64" /m /v:minimal
+
+      - name: Upload exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: SumatraPDF-balloon
+          path: out/rel64/SumatraPDF-static.exe
+          if-no-files-found: error

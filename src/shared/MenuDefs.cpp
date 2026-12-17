@@ -470,6 +470,10 @@ MenuDef menuDefView[] = {
         CmdBalloonHover,
     },
     {
+        TrN("準備リスト"),
+        CmdBalloonPrep,
+    },
+    {
         TrN("Mo&use Mode"),
         menuDefMouseMode,
     },

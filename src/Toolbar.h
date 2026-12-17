@@ -45,6 +45,7 @@ constexpr int kDelayToolbarHide = 500;
 void UpdateToolbarState(MainWindow*);
 void UpdateToolbarAfterThemeChange(MainWindow*);
 Rect GetToolbarButtonScreenRect(MainWindow*, int cmdId);
+Rect GetToolbarCmdScreenRect(MainWindow*, int cmdId);
 void ToolbarNoteDropdownClosed();
 void TogglePdfAnnotationsToolbar(MainWindow*);
 void EnablePdfAnnotationsToolbar(MainWindow*);

@@ -16,6 +16,9 @@ bool BalloonPanelIsVisible(MainWindow*);
 bool BalloonHoverIsOn(MainWindow*);
 // the document of the window is about to change (tab switch, reload)
 void BalloonOnDocChanging(MainWindow*);
+// folds the "準備" (preparation) list out under its toolbar button, or away
+void ToggleBalloonPrep(MainWindow*);
+bool BalloonPrepIsOpen(MainWindow*);
 // deletes the tool; only when the main window goes away
 void CloseBalloonPanel(MainWindow*);
 // true if Esc was used up by the tool

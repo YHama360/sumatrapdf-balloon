@@ -454,8 +454,9 @@ enum {
     CmdSetMouseMode = 648,
     CmdBalloons = 649,
     CmdBalloonHover = 650,
+    CmdBalloonPrep = 651,
 
-    CmdLast = 650,
+    CmdLast = 651,
     CmdFirstCustom = CmdLast + 100,
 
     // aliases, at the end to not mess ordering

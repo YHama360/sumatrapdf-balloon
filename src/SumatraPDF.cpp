@@ -12712,6 +12712,10 @@ static LRESULT FrameOnCommand(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, L
             ToggleBalloonHover(win);
             break;
 
+        case CmdBalloonPrep:
+            ToggleBalloonPrep(win);
+            break;
+
         case CmdConfigurePageGrid:
             ShowPageGridDialog(win);
             break;

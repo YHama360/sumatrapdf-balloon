@@ -370,6 +370,9 @@ void ToolbarUpdateStateForWindow(MainWindow* win, bool setButtonsVisibility) {
         if (cmdId == CmdBalloonHover) {
             SetToolbarButtonCheckedByIdx(win, i, BalloonHoverIsOn(win));
         }
+        if (cmdId == CmdBalloonPrep && !tb.isText) {
+            SetToolbarButtonCheckedByIdx(win, i, BalloonPrepIsOpen(win));
+        }
         if (cmdId == CmdToggleAIChat) {
             bool open = AIChatGetTabPanelOpen(win->CurrentTab()) != AIChatBackend::None;
             SetToolbarButtonCheckedByIdx(win, i, open);
@@ -1012,6 +1015,38 @@ static Rect ToolbarButtonRect(MainWindow* win, int cmdId) {
         }
     }
     return {};
+}
+
+// screen rect around all the toolbar items of cmdId (e.g. an icon and the text
+// next to it); empty when the toolbar is hidden
+Rect GetToolbarCmdScreenRect(MainWindow* win, int cmdId) {
+    VirtHost* host = ToolbarHost(win);
+    ToolbarVirt* tb = win ? win->toolbarVirt : nullptr;
+    if (!host || !host->IsVisible() || !tb) {
+        return {};
+    }
+    Rect res;
+    bool any = false;
+    for (VirtCtrl* w : tb->items) {
+        if (!w || w->id != cmdId || w->GetVisibility() != Visibility::Visible) {
+            continue;
+        }
+        Rect r = w->BoundsInWindow();
+        if (!any) {
+            res = r;
+            any = true;
+            continue;
+        }
+        int x0 = res.x < r.x ? res.x : r.x;
+        int y0 = res.y < r.y ? res.y : r.y;
+        int x1 = res.x + res.dx > r.x + r.dx ? res.x + res.dx : r.x + r.dx;
+        int y1 = res.y + res.dy > r.y + r.dy ? res.y + res.dy : r.y + r.dy;
+        res = Rect{x0, y0, x1 - x0, y1 - y0};
+    }
+    if (!any || res.IsEmpty()) {
+        return {};
+    }
+    return host->ToScreen(res);
 }
 
 // screen-coordinates rect of a toolbar button, used to position the FindBar.

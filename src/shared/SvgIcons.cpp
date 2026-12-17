@@ -420,6 +420,15 @@ const char* gIconBalloonHover =
   <path d="M15 14l6 2.5l-2.5 1l-1 2.5z" />
 </svg>)";
 
+// a toolbox: the preparation list of the balloon tool
+const char* gIconBalloonPrep =
+    R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" stroke-width="1" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M4.5 8h15a1.5 1.5 0 0 1 1.5 1.5v9a1.5 1.5 0 0 1 -1.5 1.5h-15a1.5 1.5 0 0 1 -1.5 -1.5v-9a1.5 1.5 0 0 1 1.5 -1.5z" />
+  <path d="M9 8v-2a1 1 0 0 1 1 -1h4a1 1 0 0 1 1 1v2" />
+  <path d="M3 13h18" />
+  <path d="M11 12h2v2.5h-2z" />
+</svg>)";
+
 const char* gIconAnnotHighlight =
     R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" stroke-width="1" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
   <path d="M4 17l4 3l10 -12a2.8 2.8 0 0 0 -4 -4l-10 13" />

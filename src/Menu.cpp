@@ -920,6 +920,7 @@ static void MenuUpdateStateForWindow(MainWindow* win) {
     MenuSetChecked(win->menu, CmdMeasure, win->measurementToolbar != nullptr);
     MenuSetChecked(win->menu, CmdBalloons, BalloonPanelIsVisible(win));
     MenuSetChecked(win->menu, CmdBalloonHover, BalloonHoverIsOn(win));
+    MenuSetChecked(win->menu, CmdBalloonPrep, BalloonPrepIsOpen(win));
     MenuSetChecked(win->menu, CmdToggleImages, ShowImageOutlines());
     MenuSetChecked(win->menu, CmdDebugShowFitContentArea, ShowFitContentArea());
     MenuSetEnabled(win->menu, CmdTabGroupSave, HasOpenedDocuments(win));

@@ -461,6 +461,7 @@ const CommandInfo gCommands[] = {
     {CmdSetMouseMode, "CmdSetMouseMode\0", StrL("Next Mouse Mode")},
     {CmdBalloons, "CmdBalloons\0", StrL("Balloons (Drawing Hover Labels)")},
     {CmdBalloonHover, "CmdBalloonHover\0", StrL("Balloon Hover Labels On / Off")},
+    {CmdBalloonPrep, "CmdBalloonPrep\0", StrL("Balloon Preparation List")},
 };
 const int gCommandsCount = dimofi(gCommands);
 

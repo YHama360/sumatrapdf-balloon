@@ -101,6 +101,11 @@ struct BalloonPanel : WindowBase {
 
     // hover mode: the circle the tooltip was last drawn for
     int lastHover = -1;
+    // hover mode: a circle being dragged to the "準備" button
+    bool hoverPress = false;
+    bool hoverDragging = false;
+    int hoverIdx = -1;
+    Point hoverDown{};
     bool saveErrorShown = false;
 
     DropDown* modeList = nullptr;
@@ -108,10 +113,7 @@ struct BalloonPanel : WindowBase {
     Checkbox* autoRead = nullptr;
     VirtButton* refitBtn = nullptr;
     Edit* help = nullptr;
-    Edit* collected = nullptr;
     VirtButton* tableBtn = nullptr;
-    VirtButton* copyBtn = nullptr;
-    VirtButton* clearBtn = nullptr;
 
     bool Create(MainWindow*, bool show);
     void EnsureDoc();
@@ -121,9 +123,6 @@ struct BalloonPanel : WindowBase {
     void UpdateHelp();
     void OpenTable(VirtMouseEvent* = nullptr);
     void RefitSelected(VirtMouseEvent* = nullptr);
-    void CopyCollected(VirtMouseEvent* = nullptr);
-    void ClearCollected(VirtMouseEvent* = nullptr);
-    void AddToCollected(const std::string&);
     void OnClose(WindowBase::CloseEvent*);
     void OnDestroy(WindowBase::DestroyEvent*);
 
@@ -134,6 +133,8 @@ struct BalloonPanel : WindowBase {
 };
 
 static u64 gBalloonGen = 0;
+
+static void BlDeletePrep(MainWindow* win);
 
 //--- strings and files
 
@@ -447,6 +448,15 @@ std::string BalloonPanel::NextNumber() const {
 }
 
 void BalloonPanel::CancelPress() {
+    if (hoverPress) {
+        hoverPress = false;
+        hoverDragging = false;
+        hoverIdx = -1;
+        ReleaseCapture();
+        if (win) {
+            win->RedrawCanvas();
+        }
+    }
     if (!pressed) {
         return;
     }
@@ -547,7 +557,7 @@ void BalloonPanel::UpdateHelp() {
                      "縁をドラッグで大きさ変更／ダブルクリックで番号を変更／Ctrl+クリックで削除");
             break;
         case BalloonMode::Hover:
-            s = StrL("ホバー表示モード：円にマウスを乗せると文字を表示／ダブルクリックで下の欄に追加");
+            s = StrL("ホバー表示モード：円にマウスを乗せると文字を表示／円をツールバーの「準備」へドラッグすると準備リストに追加");
             break;
     }
     help->SetText(s);
@@ -579,39 +589,6 @@ void BalloonPanel::OnModeChanged() {
     if (win) {
         HwndSetFocus(win->hwndFrame);
     }
-}
-
-void BalloonPanel::AddToCollected(const std::string& s) {
-    std::string cur = BlGetEditText(collected);
-    cur += s;
-    cur += "\n";
-    BlSetEditText(collected, cur);
-    int n = (int)SendMessageW(collected->hwnd, WM_GETTEXTLENGTH, 0, 0);
-    SendMessageW(collected->hwnd, EM_SETSEL, (WPARAM)n, (LPARAM)n);
-    SendMessageW(collected->hwnd, EM_SCROLLCARET, 0, 0);
-    if (win && !IsWindowVisible(hwnd)) {
-        std::string msg = "集めた文字に追加: " + s;
-        size_t nl = msg.find('\n');
-        if (nl != std::string::npos) {
-            msg = msg.substr(0, nl) + " ...";
-        }
-        ShowTemporaryNotification(win, BlS(msg), 2000);
-    }
-}
-
-void BalloonPanel::CopyCollected(VirtMouseEvent*) {
-    std::string t = BlCrLf(BlGetEditText(collected));
-    if (t.empty()) {
-        return;
-    }
-    CopyTextToClipboard(BlS(t));
-    if (win) {
-        ShowTemporaryNotification(win, StrL("コピーしました"), kNotif5SecsTimeOut);
-    }
-}
-
-void BalloonPanel::ClearCollected(VirtMouseEvent*) {
-    collected->SetText(StrL(""));
 }
 
 // the close button only hides the window; the mode keeps working
@@ -706,21 +683,6 @@ bool BalloonPanel::Create(MainWindow* mainWin, bool show) {
     help = BlNewPanelEdit(hwnd, font, 2, true, false);
     box->AddChild(help);
 
-    auto* row = new HBox();
-    row->gap = DpiScale(8);
-    row->alignCross = CrossAxisAlign::CrossCenter;
-    row->AddChild(NewVirtText({.s = StrL("集めた文字:"), .font = font, .isRtl = IsUIRtl()}), 1);
-    copyBtn = NewThemedButton(hwnd, StrL("コピー"), font, false);
-    copyBtn->onClick = MkMethod1<BalloonPanel, VirtMouseEvent*, &BalloonPanel::CopyCollected>(this);
-    clearBtn = NewThemedButton(hwnd, StrL("全部消す"), font, false);
-    clearBtn->onClick = MkMethod1<BalloonPanel, VirtMouseEvent*, &BalloonPanel::ClearCollected>(this);
-    row->AddChild(copyBtn);
-    row->AddChild(clearBtn);
-    box->AddChild(row);
-
-    collected = BlNewPanelEdit(hwnd, font, 4, false, true);
-    box->AddChild(collected);
-
     layout = new Padding(box, DpiScaledInsets(8));
 
     EnsureDoc();
@@ -800,6 +762,7 @@ void BalloonOnDocChanging(MainWindow* win) {
 }
 
 void CloseBalloonPanel(MainWindow* win) {
+    BlDeletePrep(win);
     if (!win || !win->balloonPanel) {
         return;
     }
@@ -817,7 +780,7 @@ bool BalloonOnEsc(MainWindow* win) {
     if (!p) {
         return false;
     }
-    if (p->pressed) {
+    if (p->pressed || p->hoverPress) {
         p->CancelPress();
         win->RedrawCanvas();
         return true;
@@ -1500,6 +1463,460 @@ void BalloonPanel::RefitSelected(VirtMouseEvent*) {
     }
 }
 
+//--- the "準備" (preparation) list
+//
+// In hover mode a balloon dragged onto the toolbox button (or the "準備" text
+// next to it) adds its text to the list, or adds 1 to its quantity. Clicking
+// the button folds the list out under it; there each line has ◁ quantity ▷ to
+// change the quantity and a trash can to remove the line, and "すべて消す"
+// clears it. Folding the list away keeps it. One list per main window, kept
+// across tabs, not saved to disk.
+
+struct BlPrepItem {
+    std::string text;
+    int qty = 1;
+};
+
+struct BlPrep {
+    MainWindow* win = nullptr;
+    std::vector<BlPrepItem> items;
+    HWND popup = nullptr;
+    HFONT font = nullptr;
+    int scroll = 0; // first visible row
+};
+
+static std::vector<BlPrep*> gBlPreps;
+
+static BlPrep* BlFindPrep(MainWindow* win, bool create) {
+    for (BlPrep* p : gBlPreps) {
+        if (p->win == win) {
+            return p;
+        }
+    }
+    if (!create || !win) {
+        return nullptr;
+    }
+    auto* p = new BlPrep();
+    p->win = win;
+    gBlPreps.push_back(p);
+    return p;
+}
+
+constexpr int kBlPrepWidth = 380;
+constexpr int kBlPrepPad = 8;
+constexpr int kBlPrepRowDy = 28;
+constexpr int kBlPrepMaxRows = 14;
+
+// rects of the parts of the list, in client coordinates
+struct BlPrepLayout {
+    Rect header;
+    Rect empty;
+    std::vector<Rect> minus;
+    std::vector<Rect> qty;
+    std::vector<Rect> plus;
+    std::vector<Rect> text;
+    std::vector<Rect> trash;
+    std::vector<int> itemIdx;
+    Rect clearAll;
+    int dx = 0;
+    int dy = 0;
+};
+
+static BlPrepLayout BlLayoutPrep(BlPrep* prep) {
+    BlPrepLayout l;
+    int pad = DpiScale(kBlPrepPad);
+    int rowDy = DpiScale(kBlPrepRowDy);
+    l.dx = DpiScale(kBlPrepWidth);
+    int y = pad;
+    l.header = Rect{pad, y, l.dx - (2 * pad), rowDy};
+    y += rowDy;
+    int n = (int)prep->items.size();
+    int maxScroll = n > kBlPrepMaxRows ? n - kBlPrepMaxRows : 0;
+    prep->scroll = prep->scroll > maxScroll ? maxScroll : (prep->scroll < 0 ? 0 : prep->scroll);
+    if (n == 0) {
+        l.empty = Rect{pad, y, l.dx - (2 * pad), rowDy * 2};
+        y += rowDy * 2;
+    }
+    int shown = n < kBlPrepMaxRows ? n : kBlPrepMaxRows;
+    int btn = DpiScale(22);
+    for (int k = 0; k < shown; k++) {
+        int i = prep->scroll + k;
+        int x = pad;
+        int cy = y + (rowDy - btn) / 2;
+        l.minus.push_back(Rect{x, cy, btn, btn});
+        x += btn;
+        l.qty.push_back(Rect{x, y, DpiScale(34), rowDy});
+        x += DpiScale(34);
+        l.plus.push_back(Rect{x, cy, btn, btn});
+        x += btn + DpiScale(8);
+        int trashX = l.dx - pad - btn;
+        l.text.push_back(Rect{x, y, trashX - DpiScale(6) - x, rowDy});
+        l.trash.push_back(Rect{trashX, cy, btn, btn});
+        l.itemIdx.push_back(i);
+        y += rowDy;
+    }
+    y += DpiScale(4);
+    int bw = DpiScale(96);
+    l.clearAll = Rect{l.dx - pad - bw, y, bw, rowDy};
+    y += rowDy + pad;
+    l.dy = y;
+    return l;
+}
+
+static bool BlInRect(const Rect& r, int x, int y) {
+    return r.dx > 0 && x >= r.x && x < r.x + r.dx && y >= r.y && y < r.y + r.dy;
+}
+
+static RECT BlToRECT(const Rect& r) {
+    return RECT{r.x, r.y, r.x + r.dx, r.y + r.dy};
+}
+
+static void BlDrawTriangle(HDC hdc, const Rect& r, bool pointLeft, COLORREF col) {
+    int m = r.dx / 4;
+    POINT pts[3];
+    if (pointLeft) {
+        pts[0] = {r.x + m, r.y + (r.dy / 2)};
+        pts[1] = {r.x + r.dx - m, r.y + m};
+        pts[2] = {r.x + r.dx - m, r.y + r.dy - m};
+    } else {
+        pts[0] = {r.x + r.dx - m, r.y + (r.dy / 2)};
+        pts[1] = {r.x + m, r.y + m};
+        pts[2] = {r.x + m, r.y + r.dy - m};
+    }
+    HPEN pen = CreatePen(PS_SOLID, 1, col);
+    HGDIOBJ oldPen = SelectObject(hdc, pen);
+    HGDIOBJ oldBrush = SelectObject(hdc, GetStockObject(NULL_BRUSH));
+    Polygon(hdc, pts, 3);
+    SelectObject(hdc, oldBrush);
+    SelectObject(hdc, oldPen);
+    DeleteObject(pen);
+}
+
+static void BlDrawTrash(HDC hdc, const Rect& r, COLORREF col) {
+    HPEN pen = CreatePen(PS_SOLID, DpiScale(1) > 1 ? 2 : 1, col);
+    HGDIOBJ oldPen = SelectObject(hdc, pen);
+    HGDIOBJ oldBrush = SelectObject(hdc, GetStockObject(NULL_BRUSH));
+    int x0 = r.x + r.dx / 4;
+    int x1 = r.x + r.dx - r.dx / 4;
+    int top = r.y + r.dy / 4;
+    // lid and handle
+    MoveToEx(hdc, r.x + r.dx / 6, top, nullptr);
+    LineTo(hdc, r.x + r.dx - r.dx / 6, top);
+    Rectangle(hdc, r.x + (r.dx * 2) / 5, r.y + r.dy / 8, r.x + (r.dx * 3) / 5 + 1, top + 1);
+    // can with two grooves
+    Rectangle(hdc, x0, top + 2, x1 + 1, r.y + r.dy - r.dy / 8);
+    int gy0 = top + r.dy / 6;
+    int gy1 = r.y + r.dy - r.dy / 4;
+    MoveToEx(hdc, r.x + (r.dx * 5) / 12, gy0, nullptr);
+    LineTo(hdc, r.x + (r.dx * 5) / 12, gy1);
+    MoveToEx(hdc, r.x + (r.dx * 7) / 12, gy0, nullptr);
+    LineTo(hdc, r.x + (r.dx * 7) / 12, gy1);
+    SelectObject(hdc, oldBrush);
+    SelectObject(hdc, oldPen);
+    DeleteObject(pen);
+}
+
+static std::wstring BlOneLine(const std::string& s) {
+    std::string t;
+    for (char c : s) {
+        if (c == '\n') {
+            t += " / ";
+        } else if (c != '\r') {
+            t += c;
+        }
+    }
+    return BlToWide(t);
+}
+
+static void BlPaintPrep(BlPrep* prep, HDC hdc) {
+    RECT rc{};
+    GetClientRect(prep->popup, &rc);
+    COLORREF bg = GetSysColor(COLOR_WINDOW);
+    COLORREF fg = GetSysColor(COLOR_WINDOWTEXT);
+    COLORREF muted = GetSysColor(COLOR_GRAYTEXT);
+    HBRUSH bgBrush = CreateSolidBrush(bg);
+    FillRect(hdc, &rc, bgBrush);
+    DeleteObject(bgBrush);
+    HGDIOBJ oldFont = SelectObject(hdc, prep->font);
+    SetBkMode(hdc, TRANSPARENT);
+    BlPrepLayout l = BlLayoutPrep(prep);
+
+    int total = 0;
+    for (const BlPrepItem& it : prep->items) {
+        total += it.qty;
+    }
+    std::wstring head = L"準備リスト（" + std::to_wstring(prep->items.size()) + L"件・合計" + std::to_wstring(total) + L"）";
+    if ((int)prep->items.size() > kBlPrepMaxRows) {
+        head += L"  ホイールでスクロール";
+    }
+    SetTextColor(hdc, muted);
+    RECT r = BlToRECT(l.header);
+    DrawTextW(hdc, head.c_str(), (int)head.size(), &r, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    if (prep->items.empty()) {
+        const wchar_t* msg = L"風船ホバー表示中に、風船をこのボタンへドラッグすると追加されます。";
+        r = BlToRECT(l.empty);
+        DrawTextW(hdc, msg, -1, &r, DT_LEFT | DT_WORDBREAK);
+    }
+    // a thin line between the rows
+    HPEN linePen = CreatePen(PS_SOLID, 1, GetSysColor(COLOR_3DLIGHT));
+    for (size_t k = 0; k < l.itemIdx.size(); k++) {
+        const BlPrepItem& it = prep->items[l.itemIdx[k]];
+        BlDrawTriangle(hdc, l.minus[k], true, it.qty > 1 ? fg : muted);
+        BlDrawTriangle(hdc, l.plus[k], false, fg);
+        std::wstring q = std::to_wstring(it.qty);
+        SetTextColor(hdc, fg);
+        r = BlToRECT(l.qty[k]);
+        DrawTextW(hdc, q.c_str(), (int)q.size(), &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        std::wstring t = BlOneLine(it.text);
+        r = BlToRECT(l.text[k]);
+        DrawTextW(hdc, t.c_str(), (int)t.size(), &r, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        BlDrawTrash(hdc, l.trash[k], fg);
+        HGDIOBJ op = SelectObject(hdc, linePen);
+        int ly = l.text[k].y + l.text[k].dy - 1;
+        MoveToEx(hdc, DpiScale(kBlPrepPad), ly, nullptr);
+        LineTo(hdc, l.dx - DpiScale(kBlPrepPad), ly);
+        SelectObject(hdc, op);
+    }
+    DeleteObject(linePen);
+    // "すべて消す"
+    bool any = !prep->items.empty();
+    HPEN bp = CreatePen(PS_SOLID, 1, any ? fg : muted);
+    HGDIOBJ op = SelectObject(hdc, bp);
+    HGDIOBJ ob = SelectObject(hdc, GetStockObject(NULL_BRUSH));
+    r = BlToRECT(l.clearAll);
+    RoundRect(hdc, r.left, r.top + DpiScale(2), r.right, r.bottom - DpiScale(2), DpiScale(6), DpiScale(6));
+    SelectObject(hdc, ob);
+    SelectObject(hdc, op);
+    DeleteObject(bp);
+    SetTextColor(hdc, any ? fg : muted);
+    DrawTextW(hdc, L"すべて消す", -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    SelectObject(hdc, oldFont);
+}
+
+static void BlPositionPrep(BlPrep* prep);
+
+static void BlPrepChanged(BlPrep* prep) {
+    if (prep->popup && IsWindowVisible(prep->popup)) {
+        BlPositionPrep(prep);
+        InvalidateRect(prep->popup, nullptr, TRUE);
+    }
+}
+
+static void BlPrepClick(BlPrep* prep, int x, int y) {
+    BlPrepLayout l = BlLayoutPrep(prep);
+    for (size_t k = 0; k < l.itemIdx.size(); k++) {
+        int i = l.itemIdx[k];
+        if (BlInRect(l.minus[k], x, y)) {
+            if (prep->items[i].qty > 1) {
+                prep->items[i].qty--;
+            }
+            BlPrepChanged(prep);
+            return;
+        }
+        if (BlInRect(l.plus[k], x, y)) {
+            prep->items[i].qty++;
+            BlPrepChanged(prep);
+            return;
+        }
+        if (BlInRect(l.trash[k], x, y)) {
+            prep->items.erase(prep->items.begin() + i);
+            BlPrepChanged(prep);
+            return;
+        }
+    }
+    if (BlInRect(l.clearAll, x, y) && !prep->items.empty()) {
+        prep->items.clear();
+        prep->scroll = 0;
+        BlPrepChanged(prep);
+    }
+}
+
+static LRESULT CALLBACK BlPrepWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    auto* prep = (BlPrep*)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+    switch (msg) {
+        case WM_NCCREATE: {
+            auto* cs = (CREATESTRUCTW*)lp;
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)cs->lpCreateParams);
+            break;
+        }
+        case WM_MOUSEACTIVATE:
+            // clicks work without taking the focus from the document
+            return MA_NOACTIVATE;
+        case WM_PAINT: {
+            PAINTSTRUCT ps;
+            HDC hdc = BeginPaint(hwnd, &ps);
+            if (prep) {
+                // double-buffered: no flicker when the quantities change
+                RECT rc{};
+                GetClientRect(hwnd, &rc);
+                HDC mem = CreateCompatibleDC(hdc);
+                HBITMAP bmp = CreateCompatibleBitmap(hdc, rc.right, rc.bottom);
+                HGDIOBJ old = SelectObject(mem, bmp);
+                BlPaintPrep(prep, mem);
+                BitBlt(hdc, 0, 0, rc.right, rc.bottom, mem, 0, 0, SRCCOPY);
+                SelectObject(mem, old);
+                DeleteObject(bmp);
+                DeleteDC(mem);
+            }
+            EndPaint(hwnd, &ps);
+            return 0;
+        }
+        case WM_ERASEBKGND:
+            return 1;
+        case WM_LBUTTONDOWN:
+        case WM_LBUTTONDBLCLK:
+            if (prep) {
+                BlPrepClick(prep, (short)LOWORD(lp), (short)HIWORD(lp));
+            }
+            return 0;
+        case WM_MOUSEWHEEL:
+            if (prep) {
+                int delta = GET_WHEEL_DELTA_WPARAM(wp);
+                prep->scroll += delta > 0 ? -2 : 2;
+                BlPrepChanged(prep);
+            }
+            return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+static const wchar_t* kBlPrepClass = L"SumatraBalloonPrepList";
+
+static bool BlCreatePrepPopup(BlPrep* prep) {
+    static bool registered = false;
+    HINSTANCE inst = GetModuleHandleW(nullptr);
+    if (!registered) {
+        WNDCLASSEXW wc{};
+        wc.cbSize = sizeof(wc);
+        wc.style = CS_DBLCLKS | CS_DROPSHADOW;
+        wc.lpfnWndProc = BlPrepWndProc;
+        wc.hInstance = inst;
+        wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+        wc.lpszClassName = kBlPrepClass;
+        registered = RegisterClassExW(&wc) != 0;
+        if (!registered) {
+            return false;
+        }
+    }
+    if (!prep->font) {
+        NONCLIENTMETRICSW ncm{};
+        ncm.cbSize = sizeof(ncm);
+        SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(ncm), &ncm, 0);
+        prep->font = CreateFontIndirectW(&ncm.lfMessageFont);
+    }
+    prep->popup = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, kBlPrepClass, L"準備", WS_POPUP | WS_BORDER, 0,
+                                  0, 10, 10, prep->win->hwndFrame, nullptr, inst, prep);
+    return prep->popup != nullptr;
+}
+
+// the screen rect of the toolbox button and the "準備" text, or empty when the
+// toolbar is hidden
+static Rect BlPrepButtonRect(MainWindow* win) {
+    return GetToolbarCmdScreenRect(win, CmdBalloonPrep);
+}
+
+static void BlPositionPrep(BlPrep* prep) {
+    BlPrepLayout l = BlLayoutPrep(prep);
+    Rect btn = BlPrepButtonRect(prep->win);
+    int x = btn.x;
+    int y = btn.y + btn.dy;
+    if (btn.IsEmpty()) {
+        RECT fr{};
+        GetWindowRect(prep->win->hwndFrame, &fr);
+        x = fr.right - l.dx - DpiScale(24);
+        y = fr.top + DpiScale(80);
+    }
+    // stay on the monitor
+    POINT pt{x, y};
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    if (GetMonitorInfoW(MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST), &mi)) {
+        RECT wa = mi.rcWork;
+        int w = l.dx + 2;
+        if (x + w > wa.right) {
+            x = wa.right - w;
+        }
+        x = x < wa.left ? wa.left : x;
+    }
+    SetWindowPos(prep->popup, nullptr, x, y, l.dx + 2, l.dy + 2, SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+void ToggleBalloonPrep(MainWindow* win) {
+    BlPrep* prep = BlFindPrep(win, true);
+    if (!prep) {
+        return;
+    }
+    if (prep->popup && IsWindowVisible(prep->popup)) {
+        ShowWindow(prep->popup, SW_HIDE);
+        ToolbarUpdateStateForWindow(win, false);
+        return;
+    }
+    if (!prep->popup && !BlCreatePrepPopup(prep)) {
+        return;
+    }
+    BlPositionPrep(prep);
+    ShowWindow(prep->popup, SW_SHOWNOACTIVATE);
+    InvalidateRect(prep->popup, nullptr, TRUE);
+    ToolbarUpdateStateForWindow(win, false);
+}
+
+bool BalloonPrepIsOpen(MainWindow* win) {
+    BlPrep* prep = BlFindPrep(win, false);
+    return prep && prep->popup && IsWindowVisible(prep->popup);
+}
+
+static void BlAddToPrep(MainWindow* win, const std::string& text) {
+    BlPrep* prep = BlFindPrep(win, true);
+    if (!prep || text.empty()) {
+        return;
+    }
+    int qty = 1;
+    bool found = false;
+    for (BlPrepItem& it : prep->items) {
+        if (it.text == text) {
+            it.qty++;
+            qty = it.qty;
+            found = true;
+            break;
+        }
+    }
+    if (!found) {
+        prep->items.push_back(BlPrepItem{text, 1});
+        // show the new line
+        int n = (int)prep->items.size();
+        prep->scroll = n > kBlPrepMaxRows ? n - kBlPrepMaxRows : 0;
+    }
+    BlPrepChanged(prep);
+    std::wstring one = BlOneLine(text);
+    std::string msg = "準備に追加: " + BlToUtf8(one) + "（数量 " + std::to_string(qty) + "）";
+    ShowTemporaryNotification(win, BlS(msg), 2000);
+}
+
+static void BlDeletePrep(MainWindow* win) {
+    for (size_t i = 0; i < gBlPreps.size(); i++) {
+        BlPrep* prep = gBlPreps[i];
+        if (prep->win != win) {
+            continue;
+        }
+        if (prep->popup) {
+            DestroyWindow(prep->popup);
+        }
+        if (prep->font) {
+            DeleteObject(prep->font);
+        }
+        delete prep;
+        gBlPreps.erase(gBlPreps.begin() + i);
+        return;
+    }
+}
+
+static bool BlOverPrepButton(MainWindow* win) {
+    Rect r = BlPrepButtonRect(win);
+    POINT cp{};
+    GetCursorPos(&cp);
+    return !r.IsEmpty() && cp.x >= r.x && cp.x < r.x + r.dx && cp.y >= r.y && cp.y < r.y + r.dy;
+}
+
 //--- mouse on the canvas
 
 static void BlCreateBalloonAt(BalloonPanel* p, DisplayModel* dm, Point pt) {
@@ -1547,10 +1964,30 @@ static void BlCreateBalloonAt(BalloonPanel* p, DisplayModel* dm, Point pt) {
     }
 }
 
+static std::string BlPrepTextFor(BalloonPanel* p, int idx) {
+    const Balloon& b = p->balloons[idx];
+    const std::string* text = p->FindText(b.no);
+    return text && !text->empty() ? *text : "No." + b.no;
+}
+
 bool BalloonOnLeftDown(MainWindow* win, Point pt, WPARAM key) {
     auto* p = win->balloonPanel;
     if (p) {
         p->EnsureDoc();
+    }
+    if (p && p->mode == BalloonMode::Hover) {
+        DisplayModel* hdm = win->AsFixed();
+        int idx = hdm ? BlHitTest(p, hdm, pt, false, nullptr) : -1;
+        if (idx < 0) {
+            return false;
+        }
+        // a press on a circle may become a drag to the "準備" button
+        p->hoverPress = true;
+        p->hoverDragging = false;
+        p->hoverIdx = idx;
+        p->hoverDown = pt;
+        SetCapture(win->hwndCanvas);
+        return true;
     }
     if (!p || p->mode != BalloonMode::Edit) {
         return false;
@@ -1599,6 +2036,18 @@ bool BalloonOnMouseMove(MainWindow* win, Point pt, WPARAM key) {
     if (!dm) {
         return false;
     }
+    if (p->mode == BalloonMode::Hover && p->hoverPress) {
+        int mdx = pt.x - p->hoverDown.x;
+        int mdy = pt.y - p->hoverDown.y;
+        if (abs(mdx) > DpiScale(4) || abs(mdy) > DpiScale(4)) {
+            p->hoverDragging = true;
+        }
+        if (p->hoverDragging) {
+            SetCursor(LoadCursorW(nullptr, BlOverPrepButton(win) ? IDC_HAND : IDC_ARROW));
+            win->RedrawCanvas();
+        }
+        return true;
+    }
     if (p->mode == BalloonMode::Hover) {
         int idx = BlHitTest(p, dm, pt, false, nullptr);
         // the tooltip follows the mouse, so redraw while over a circle
@@ -1642,6 +2091,15 @@ bool BalloonOnLeftUp(MainWindow* win, Point pt) {
     auto* p = win->balloonPanel;
     if (p) {
         p->EnsureDoc();
+    }
+    if (p && p->hoverPress) {
+        bool drop = p->hoverDragging && BlOverPrepButton(win);
+        int idx = p->hoverIdx;
+        p->CancelPress();
+        if (drop && idx >= 0 && idx < (int)p->balloons.size()) {
+            BlAddToPrep(win, BlPrepTextFor(p, idx));
+        }
+        return true;
     }
     if (!p || p->mode != BalloonMode::Edit) {
         return false;
@@ -1690,14 +2148,8 @@ bool BalloonOnDblClk(MainWindow* win, Point pt, WPARAM key) {
         }
         return true;
     }
-    int idx = BlHitTest(p, dm, pt, false, nullptr);
-    if (idx < 0) {
-        return false;
-    }
-    const Balloon& b = p->balloons[idx];
-    const std::string* text = p->FindText(b.no);
-    p->AddToCollected(text && !text->empty() ? *text : b.no);
-    return true;
+    // hover mode: a double-click will open the file of the balloon (not yet)
+    return false;
 }
 
 bool BalloonOnSetCursor(MainWindow* win) {
@@ -1837,7 +2289,19 @@ void PaintBalloons(MainWindow* win, Gfx* gfx) {
         return;
     }
 
-    // hover: the circle under the mouse and its text
+    // hover: the circle under the mouse and its text; while dragging, the
+    // text of the dragged circle goes with the mouse
+    if (p->hoverDragging && p->hoverIdx >= 0 && p->hoverIdx < (int)p->balloons.size()) {
+        POINT dp{};
+        GetCursorPos(&dp);
+        ScreenToClient(win->hwndCanvas, &dp);
+        RECT drc{};
+        GetClientRect(win->hwndCanvas, &drc);
+        Rect dclient{drc.left, drc.top, drc.right - drc.left, drc.bottom - drc.top};
+        std::string label = BlPrepTextFor(p, p->hoverIdx) + "\n→ ツールバーの「準備」へ";
+        BlDrawTooltip(gfx, font, dclient, Point{dp.x, dp.y}, p->balloons[p->hoverIdx].no, &label);
+        return;
+    }
     POINT cp{};
     GetCursorPos(&cp);
     ScreenToClient(win->hwndCanvas, &cp);

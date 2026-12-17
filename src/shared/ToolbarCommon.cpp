@@ -487,6 +487,7 @@ static ToolbarButtonInfo gToolbarButtons[] = {
     {gIconEditAnnotations, CmdToggleEditPDF, TrN("Edit PDF")},
     {nullptr, 0, {}}, // separator
     {gIconBalloonHover, CmdBalloonHover, TrN("風船ホバー表示（オン／オフ）")},
+    {gIconBalloonEdit, CmdBalloonEdit, TrN("風船編集（オン／オフ）")},
     {nullptr, 0, {}}, // separator
     // the preparation list: balloons dragged here in hover mode; a click folds it out
     {gIconBalloonPrep, CmdBalloonPrep, TrN("準備リスト")},

@@ -370,6 +370,9 @@ void ToolbarUpdateStateForWindow(MainWindow* win, bool setButtonsVisibility) {
         if (cmdId == CmdBalloonHover) {
             SetToolbarButtonCheckedByIdx(win, i, BalloonHoverIsOn(win));
         }
+        if (cmdId == CmdBalloonEdit) {
+            SetToolbarButtonCheckedByIdx(win, i, BalloonEditIsOn(win));
+        }
         if (cmdId == CmdBalloonPrep && !tb.isText) {
             SetToolbarButtonCheckedByIdx(win, i, BalloonPrepIsOpen(win));
         }

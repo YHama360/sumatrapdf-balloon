@@ -1214,7 +1214,7 @@ CommandVisibility GetCommandVisibility(int cmdId, const AppCommandCtx& ctx, Comm
         }
     }
 
-    if (cmdId == CmdBalloons || cmdId == CmdBalloonHover) {
+    if (cmdId == CmdBalloons || cmdId == CmdBalloonHover || cmdId == CmdBalloonEdit) {
 #if defined(SUMATRA_NG)
         return CommandVisibility::Hide;
 #else

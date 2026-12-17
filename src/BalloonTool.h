@@ -12,6 +12,9 @@ struct Gfx;
 void ToggleBalloonPanel(MainWindow*);
 // hover mode on / off (the toolbar button), with or without the window
 void ToggleBalloonHover(MainWindow*);
+// edit mode on / off (the toolbar button with the E)
+void ToggleBalloonEdit(MainWindow*);
+bool BalloonEditIsOn(MainWindow*);
 bool BalloonPanelIsVisible(MainWindow*);
 bool BalloonHoverIsOn(MainWindow*);
 // the document of the window is about to change (tab switch, reload)

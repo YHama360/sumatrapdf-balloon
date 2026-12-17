@@ -462,6 +462,7 @@ const commandsRaw = [
     "CmdBalloons", "Balloons (Drawing Hover Labels)",
     "CmdBalloonHover", "Balloon Hover Labels On / Off",
     "CmdBalloonPrep", "Balloon Preparation List",
+    "CmdBalloonEdit", "Balloon Edit Mode On / Off",
 ];
 
 // removed slots are dropped: nothing outside the generators should see them

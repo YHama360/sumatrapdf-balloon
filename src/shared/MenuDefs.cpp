@@ -470,6 +470,10 @@ MenuDef menuDefView[] = {
         CmdBalloonHover,
     },
     {
+        TrN("風船編集"),
+        CmdBalloonEdit,
+    },
+    {
         TrN("準備リスト"),
         CmdBalloonPrep,
     },

@@ -420,6 +420,16 @@ const char* gIconBalloonHover =
   <path d="M15 14l6 2.5l-2.5 1l-1 2.5z" />
 </svg>)";
 
+// the balloon hover icon with an E (edit) in the balloon
+const char* gIconBalloonEdit =
+    R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" stroke-width="1" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
+  <circle cx="9" cy="9" r="6" />
+  <path d="M10.75 6h-3.5v6h3.5" />
+  <path d="M7.25 9h3" />
+  <path d="M13.3 13.3l3.2 3.2" />
+  <path d="M15 14l6 2.5l-2.5 1l-1 2.5z" />
+</svg>)";
+
 // a toolbox: the preparation list of the balloon tool
 const char* gIconBalloonPrep =
     R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" stroke-width="1" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">

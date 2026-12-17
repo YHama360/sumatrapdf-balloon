@@ -27,6 +27,8 @@
 #include "Theme.h"
 #include "Translations.h"
 #include "Toolbar.h"
+#include "base/Pixmap.h"
+#include "Ocr.h"
 #include "shared/PdfToolsCommon.h"
 #include "BalloonTool.h"
 
@@ -34,6 +36,8 @@
 #include <charconv>
 #include <string>
 #include <vector>
+#include <bit>
+#include <thread>
 
 // The balloon tool ("風船"): a small window with three modes.
 //
@@ -100,6 +104,9 @@ struct BalloonPanel : WindowBase {
     bool saveErrorShown = false;
 
     DropDown* modeList = nullptr;
+    Checkbox* autoFit = nullptr;
+    Checkbox* autoRead = nullptr;
+    VirtButton* refitBtn = nullptr;
     Edit* help = nullptr;
     Edit* collected = nullptr;
     VirtButton* tableBtn = nullptr;
@@ -113,6 +120,7 @@ struct BalloonPanel : WindowBase {
     void SetMode(BalloonMode);
     void UpdateHelp();
     void OpenTable(VirtMouseEvent* = nullptr);
+    void RefitSelected(VirtMouseEvent* = nullptr);
     void CopyCollected(VirtMouseEvent* = nullptr);
     void ClearCollected(VirtMouseEvent* = nullptr);
     void AddToCollected(const std::string&);
@@ -535,8 +543,8 @@ void BalloonPanel::UpdateHelp() {
             s = StrL("閲覧モード：普通のPDFビューアーとして動きます。");
             break;
         case BalloonMode::Edit:
-            s = StrL("編集モード：クリックで円を置く／中をドラッグで移動／縁をドラッグで大きさ変更／"
-                     "ダブルクリックで番号を変更／Ctrl+クリックで削除");
+            s = StrL("編集モード：風船の中をクリックで円を置く（自動で合わせて番号を読む）／中をドラッグで移動／"
+                     "縁をドラッグで大きさ変更／ダブルクリックで番号を変更／Ctrl+クリックで削除");
             break;
         case BalloonMode::Hover:
             s = StrL("ホバー表示モード：円にマウスを乗せると文字を表示／ダブルクリックで下の欄に追加");
@@ -679,6 +687,21 @@ bool BalloonPanel::Create(MainWindow* mainWin, bool show) {
     tableBtn->onClick = MkMethod1<BalloonPanel, VirtMouseEvent*, &BalloonPanel::OpenTable>(this);
     top->AddChild(tableBtn);
     box->AddChild(top);
+
+    auto* opts = new HBox();
+    opts->gap = DpiScale(12);
+    opts->alignCross = CrossAxisAlign::CrossCenter;
+    autoFit = NewDlgCheckbox(hwnd, StrL("円を風船に自動で合わせる"), font, true);
+    autoRead = NewDlgCheckbox(hwnd, StrL("番号を自動で読み取る"), font, true);
+    opts->AddChild(autoFit);
+    opts->AddChild(autoRead);
+    box->AddChild(opts);
+    auto* refitRow = new HBox();
+    refitRow->alignCross = CrossAxisAlign::CrossCenter;
+    refitBtn = NewThemedButton(hwnd, StrL("選択中の円を合わせ直す"), font, false);
+    refitBtn->onClick = MkMethod1<BalloonPanel, VirtMouseEvent*, &BalloonPanel::RefitSelected>(this);
+    refitRow->AddChild(refitBtn);
+    box->AddChild(refitRow);
 
     help = BlNewPanelEdit(hwnd, font, 2, true, false);
     box->AddChild(help);
@@ -1110,6 +1133,373 @@ static void BlPromptNumber(BalloonPanel* p, int idx) {
     ShowDocumentTextDialog(p->win, StrL("風船の番号"), StrL("番号:"), BlS(cur), MkFunc1(ApplyBalloonNumber, data));
 }
 
+//--- finding the circle of a balloon in the page image, reading its number
+
+struct BlGray {
+    int w = 0;
+    int h = 0;
+    std::vector<u8> px;
+    u8 At(int x, int y) const { return px[(size_t)y * w + x]; }
+};
+
+// renders rect (page coordinates, unrotated) at zoom as 8-bit gray on white
+static bool BlRenderGray(DisplayModel* dm, int pageNo, RectF rect, float zoom, BlGray& img) {
+    RenderPageArgs args(pageNo, zoom, 0, &rect, RenderTarget::Export);
+    Pixmap* bmp = PixmapToBgra(dm->GetEngine()->RenderPage(args));
+    if (!bmp || !bmp->data || bmp->width <= 0 || bmp->height <= 0) {
+        FreePixmap(bmp);
+        return false;
+    }
+    img.w = bmp->width;
+    img.h = bmp->height;
+    img.px.assign((size_t)img.w * img.h, 255);
+    for (int y = 0; y < img.h; y++) {
+        const u8* row = bmp->data + (size_t)y * bmp->stride;
+        for (int x = 0; x < img.w; x++) {
+            const u8* p = row + (size_t)x * 4;
+            int g = (p[0] * 29 + p[1] * 150 + p[2] * 77) >> 8;
+            if (bmp->hasAlpha) {
+                int a = p[3];
+                g = bmp->premultiplied ? g + (255 - a) : ((g * a) + (255 * (255 - a))) / 255;
+                g = g > 255 ? 255 : g;
+            }
+            img.px[(size_t)y * img.w + x] = (u8)g;
+        }
+    }
+    FreePixmap(bmp);
+    return true;
+}
+
+// Otsu's threshold: pixels darker than it are ink
+static int BlOtsu(const BlGray& img) {
+    double hist[256] = {};
+    for (u8 v : img.px) {
+        hist[v] += 1;
+    }
+    double total = (double)img.px.size();
+    double sumAll = 0;
+    for (int i = 0; i < 256; i++) {
+        sumAll += i * hist[i];
+    }
+    double sumB = 0;
+    double wB = 0;
+    double best = -1;
+    int t = 128;
+    for (int i = 0; i < 256; i++) {
+        wB += hist[i];
+        if (wB == 0) {
+            continue;
+        }
+        double wF = total - wB;
+        if (wF == 0) {
+            break;
+        }
+        sumB += i * hist[i];
+        double mB = sumB / wB;
+        double mF = (sumAll - sumB) / wF;
+        double between = wB * wF * (mB - mF) * (mB - mF);
+        if (between > best) {
+            best = between;
+            t = i;
+        }
+    }
+    // a mostly white crop: don't let paper noise count as ink
+    return t < 200 ? t : 200;
+}
+
+constexpr int kBlAngleBins = 64;
+
+struct BlCircle {
+    double cx = 0;
+    double cy = 0;
+    double r = 0;
+    int coverage = 0; // angle bins (of kBlAngleBins) with ink at r
+};
+
+// The circle around (clickX, clickY): the ring of ink, centered near the click,
+// that goes around it most completely. rMin / rMax in pixels.
+static bool BlFindCircle(const BlGray& img, int clickX, int clickY, int rMin, int rMax, BlCircle& out) {
+    int t = BlOtsu(img);
+    // ink pixels next to paper: the edges of the strokes
+    std::vector<int> ex;
+    std::vector<int> ey;
+    for (int y = 1; y < img.h - 1; y++) {
+        for (int x = 1; x < img.w - 1; x++) {
+            if (img.At(x, y) > t) {
+                continue;
+            }
+            if (img.At(x - 1, y) > t || img.At(x + 1, y) > t || img.At(x, y - 1) > t || img.At(x, y + 1) > t) {
+                ex.push_back(x);
+                ey.push_back(y);
+            }
+        }
+    }
+    if (ex.size() < 16) {
+        return false;
+    }
+    // distance and angle bin for every offset up to rMax + 1
+    int R = rMax + 1;
+    int side = (2 * R) + 1;
+    std::vector<short> distTab((size_t)side * side);
+    std::vector<u8> angTab((size_t)side * side);
+    for (int dy = -R; dy <= R; dy++) {
+        for (int dx = -R; dx <= R; dx++) {
+            double d = sqrt((double)(dx * dx) + (dy * dy));
+            double a = atan2((double)dy, (double)dx);
+            int bin = (int)floor((a + M_PI) / (2 * M_PI) * kBlAngleBins);
+            bin = bin < 0 ? 0 : (bin >= kBlAngleBins ? kBlAngleBins - 1 : bin);
+            size_t i = (size_t)(dy + R) * side + (dx + R);
+            distTab[i] = (short)lround(d);
+            angTab[i] = (u8)bin;
+        }
+    }
+    std::vector<u64> bits((size_t)R + 2);
+    auto score = [&](int cx, int cy, BlCircle& best) {
+        std::fill(bits.begin(), bits.end(), 0);
+        for (size_t k = 0; k < ex.size(); k++) {
+            int dx = ex[k] - cx;
+            int dy = ey[k] - cy;
+            if (dx < -R || dx > R || dy < -R || dy > R) {
+                continue;
+            }
+            size_t i = (size_t)(dy + R) * side + (dx + R);
+            int d = distTab[i];
+            if (d > R) {
+                continue;
+            }
+            bits[d] |= (u64)1 << angTab[i];
+        }
+        double cdx = (double)clickX - cx;
+        double cdy = (double)clickY - cy;
+        double clickD = sqrt((cdx * cdx) + (cdy * cdy));
+        for (int r = rMin; r <= rMax; r++) {
+            // the click has to be inside the circle
+            if (clickD > r * 0.9) {
+                continue;
+            }
+            u64 m = bits[r - 1] | bits[r] | bits[r + 1];
+            int cov = std::popcount(m);
+            // a fuller ring wins; one nearly as full but larger wins too (the
+            // digits inside a balloon make small partial rings)
+            bool better = cov > best.coverage + 2 || (cov >= best.coverage - 2 && r > best.r);
+            if (best.coverage == 0 || better) {
+                best.cx = cx;
+                best.cy = cy;
+                best.r = r;
+                best.coverage = cov;
+            }
+        }
+    };
+    // coarse search for the center, then a fine one around the best
+    BlCircle best;
+    int step = rMax > 30 ? 3 : 2;
+    for (int cy = clickY - rMax; cy <= clickY + rMax; cy += step) {
+        for (int cx = clickX - rMax; cx <= clickX + rMax; cx += step) {
+            if ((cx - clickX) * (cx - clickX) + (cy - clickY) * (cy - clickY) > rMax * rMax) {
+                continue;
+            }
+            score(cx, cy, best);
+        }
+    }
+    if (best.coverage == 0) {
+        return false;
+    }
+    BlCircle fine = best;
+    int bx = (int)best.cx;
+    int by = (int)best.cy;
+    for (int cy = by - step; cy <= by + step; cy++) {
+        for (int cx = bx - step; cx <= bx + step; cx++) {
+            score(cx, cy, fine);
+        }
+    }
+    out = fine;
+    // at least ~60% of the way around
+    return out.coverage >= (kBlAngleBins * 6) / 10;
+}
+
+// fixes the usual misreads of digits; leaves letters alone otherwise
+static std::string BlCleanOcr(const std::string& raw) {
+    std::string s;
+    for (char c : raw) {
+        if (c == ' ' || c == '\n' || c == '\r' || c == '\t' || c == '.' || c == ',' || c == '\'' || c == '"') {
+            continue;
+        }
+        s += c;
+    }
+    bool hasDigit = false;
+    for (char c : s) {
+        hasDigit = hasDigit || (c >= '0' && c <= '9');
+    }
+    if (hasDigit || s.size() == 1) {
+        for (char& c : s) {
+            if (c == 'O' || c == 'o' || c == 'D' || c == 'Q') {
+                c = '0';
+            } else if (c == 'I' || c == 'l' || c == '|' || c == 'i' || c == '!' || c == ']' || c == '[') {
+                c = '1';
+            }
+        }
+    }
+    return s;
+}
+
+// Windows' own OCR (offline). It needs a thread of its own: WinRT wants the
+// multi-threaded apartment and the UI thread is single-threaded.
+static std::string BlOcrGray(const BlGray& img) {
+    std::string res;
+    std::thread th([&]() {
+        const char* langs[] = {"en-US", "en", "ja", "ja-JP"};
+        NativeOcr* ocr = nullptr;
+        for (const char* l : langs) {
+            ocr = NewWindowsOcr(Str(l));
+            if (ocr) {
+                break;
+            }
+        }
+        if (!ocr) {
+            StrVec codes;
+            StrVec labels;
+            ListWindowsOcrLanguages(codes, labels);
+            if (!codes.IsEmpty()) {
+                ocr = NewWindowsOcr(codes.At(0));
+            }
+        }
+        if (!ocr) {
+            return;
+        }
+        OcrImage oi{img.px.data(), img.w, img.h, img.w};
+        OcrResult result;
+        if (ocr->Recognize(oi, result, nullptr)) {
+            Str text = ToStr(result.text);
+            if (text.s && text.len > 0) {
+                res.assign(text.s, (size_t)text.len);
+            }
+        }
+        delete ocr;
+    });
+    th.join();
+    return res;
+}
+
+// the inside of the circle (ring and outside masked white), large and with a
+// margin, as OCR reads it best
+static std::string BlReadNumber(DisplayModel* dm, int pageNo, PointF c, float r) {
+    float ri = r * 0.80f;
+    if (!(ri > 0)) {
+        return {};
+    }
+    // about 110 px across the inside
+    float zoom = 110.0f / (2 * ri);
+    zoom = zoom > 16 ? 16 : (zoom < 0.05f ? 0.05f : zoom);
+    RectF rect(c.x - ri, c.y - ri, 2 * ri, 2 * ri);
+    BlGray crop;
+    if (!BlRenderGray(dm, pageNo, rect, zoom, crop)) {
+        return {};
+    }
+    int pad = 40;
+    BlGray img;
+    img.w = crop.w + (2 * pad);
+    img.h = crop.h + (2 * pad);
+    img.px.assign((size_t)img.w * img.h, 255);
+    double mcx = crop.w / 2.0;
+    double mcy = crop.h / 2.0;
+    double mr = (crop.w < crop.h ? crop.w : crop.h) / 2.0;
+    int t = BlOtsu(crop);
+    for (int y = 0; y < crop.h; y++) {
+        for (int x = 0; x < crop.w; x++) {
+            double dx = x + 0.5 - mcx;
+            double dy = y + 0.5 - mcy;
+            if ((dx * dx) + (dy * dy) > mr * mr) {
+                continue;
+            }
+            // clean black on white reads better than gray scan noise
+            u8 v = crop.At(x, y) <= t ? 0 : 255;
+            img.px[(size_t)(y + pad) * img.w + (x + pad)] = v;
+        }
+    }
+    return BlCleanOcr(BlOcrGray(img));
+}
+
+// Fits a circle to the balloon around pt (screen). expectR: a likely radius in
+// page units (0 if unknown). Returns false if no balloon was found.
+static bool BlDetectBalloon(DisplayModel* dm, int pageNo, Point pt, float expectR, Balloon& b) {
+    PointF click = dm->CvtFromScreen(pt, pageNo);
+    float rMinPage = BlScreenToPage(dm, pageNo, pt, DpiScale(5));
+    float rMaxPage = BlScreenToPage(dm, pageNo, pt, DpiScale(70));
+    if (expectR > 0) {
+        rMaxPage = expectR * 2.5f > rMaxPage ? expectR * 2.5f : rMaxPage;
+        rMinPage = expectR * 0.4f < rMinPage ? expectR * 0.4f : rMinPage;
+    }
+    if (!(rMaxPage > 0) || !(rMinPage > 0)) {
+        return false;
+    }
+    // the largest radius we look for is 90 px in the image
+    float zoom = 90.0f / rMaxPage;
+    zoom = zoom > 16 ? 16 : (zoom < 0.02f ? 0.02f : zoom);
+    float half = rMaxPage * 2.1f;
+    RectF rect(click.x - half, click.y - half, 2 * half, 2 * half);
+    BlGray img;
+    if (!BlRenderGray(dm, pageNo, rect, zoom, img)) {
+        return false;
+    }
+    double sx = img.w / (double)rect.dx;
+    double sy = img.h / (double)rect.dy;
+    int clickX = (int)lround((click.x - rect.x) * sx);
+    int clickY = (int)lround((click.y - rect.y) * sy);
+    int rMax = (int)lround(rMaxPage * sx);
+    int rMin = (int)lround(rMinPage * sx);
+    rMin = rMin < 4 ? 4 : rMin;
+    if (rMax <= rMin + 2) {
+        return false;
+    }
+    BlCircle c;
+    if (!BlFindCircle(img, clickX, clickY, rMin, rMax, c)) {
+        return false;
+    }
+    b.pageNo = pageNo;
+    b.x = (float)(rect.x + (c.cx + 0.5) / sx);
+    b.y = (float)(rect.y + (c.cy + 0.5) / sy);
+    // a little larger, so the whole ring is inside the hit area
+    b.r = (float)((c.r + 1.5) / sx);
+    return true;
+}
+
+void BalloonPanel::RefitSelected(VirtMouseEvent*) {
+    EnsureDoc();
+    DisplayModel* dm = win ? win->AsFixed() : nullptr;
+    if (!dm || selected < 0 || selected >= (int)balloons.size()) {
+        if (win) {
+            ShowTemporaryNotification(win, StrL("編集モードで円をクリックして選んでから押してください"), 2500);
+        }
+        return;
+    }
+    Balloon& cur = balloons[selected];
+    if (!dm->ValidPageNo(cur.pageNo)) {
+        return;
+    }
+    HCURSOR prev = SetCursor(LoadCursorW(nullptr, IDC_WAIT));
+    Point pt = BlCenterOnScreen(dm, cur);
+    Balloon found;
+    bool ok = BlDetectBalloon(dm, cur.pageNo, pt, cur.r, found);
+    if (ok) {
+        cur.x = found.x;
+        cur.y = found.y;
+        cur.r = found.r;
+        lastRadius = found.r;
+        if (autoRead->IsChecked()) {
+            std::string no = BlReadNumber(dm, cur.pageNo, PointF(cur.x, cur.y), cur.r);
+            if (!no.empty()) {
+                cur.no = no;
+            }
+        }
+        Save();
+    }
+    SetCursor(prev);
+    win->RedrawCanvas();
+    if (!ok) {
+        ShowTemporaryNotification(win, StrL("この位置では風船の円を見つけられませんでした"), 2500);
+    }
+}
+
 //--- mouse on the canvas
 
 static void BlCreateBalloonAt(BalloonPanel* p, DisplayModel* dm, Point pt) {
@@ -1127,11 +1517,34 @@ static void BlCreateBalloonAt(BalloonPanel* p, DisplayModel* dm, Point pt) {
         return;
     }
     b.no = p->NextNumber();
+    bool needPrompt = true;
+    if (p->autoFit->IsChecked()) {
+        HCURSOR prev = SetCursor(LoadCursorW(nullptr, IDC_WAIT));
+        Balloon found;
+        if (BlDetectBalloon(dm, pageNo, pt, p->lastRadius, found)) {
+            b.x = found.x;
+            b.y = found.y;
+            b.r = found.r;
+            p->lastRadius = found.r;
+            if (p->autoRead->IsChecked()) {
+                std::string no = BlReadNumber(dm, pageNo, PointF(b.x, b.y), b.r);
+                if (!no.empty()) {
+                    b.no = no;
+                    needPrompt = false;
+                }
+            }
+        } else {
+            ShowTemporaryNotification(p->win, StrL("風船の円を見つけられなかったので、標準の大きさで置きました"), 2500);
+        }
+        SetCursor(prev);
+    }
     p->balloons.push_back(b);
     p->selected = (int)p->balloons.size() - 1;
     p->Save();
     p->win->RedrawCanvas();
-    BlPromptNumber(p, p->selected);
+    if (needPrompt) {
+        BlPromptNumber(p, p->selected);
+    }
 }
 
 bool BalloonOnLeftDown(MainWindow* win, Point pt, WPARAM key) {

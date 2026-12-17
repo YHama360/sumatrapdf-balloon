@@ -26,6 +26,7 @@
 #include "Notifications.h"
 #include "Theme.h"
 #include "Translations.h"
+#include "Commands.h"
 #include "Toolbar.h"
 #include "base/Pixmap.h"
 #include "Ocr.h"

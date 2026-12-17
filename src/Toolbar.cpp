@@ -24,6 +24,7 @@
 #include "TextSearch.h"
 #include "SumatraPDF.h"
 #include "MainWindow.h"
+#include "BalloonTool.h"
 #include "AnnotPlacement.h"
 #include "Notifications.h"
 #include "Canvas.h"
@@ -365,6 +366,9 @@ void ToolbarUpdateStateForWindow(MainWindow* win, bool setButtonsVisibility) {
         if (cmdId == CmdToggleAutoOcr) {
             auto* tab = win->CurrentTab();
             SetToolbarButtonCheckedByIdx(win, i, tab && tab->autoOcr);
+        }
+        if (cmdId == CmdBalloonHover) {
+            SetToolbarButtonCheckedByIdx(win, i, BalloonHoverIsOn(win));
         }
         if (cmdId == CmdToggleAIChat) {
             bool open = AIChatGetTabPanelOpen(win->CurrentTab()) != AIChatBackend::None;

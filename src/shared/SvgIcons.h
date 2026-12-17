@@ -49,6 +49,7 @@ extern const char* gIconListDetails;
 extern const char* gIconCurrentLocation;
 extern const char* gIconHelpCircle;
 extern const char* gIconEditAnnotations;
+extern const char* gIconBalloonHover;
 extern const char* gIconAnnotHighlight;
 extern const char* gIconAnnotHighlightBrush;
 extern const char* gIconAnnotUnderline;

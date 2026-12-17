@@ -460,6 +460,7 @@ const commandsRaw = [
     "CmdTranslateSelectionTooltip", "Translate Selection in Tooltip",
     "CmdSetMouseMode", "Next Mouse Mode",
     "CmdBalloons", "Balloons (Drawing Hover Labels)",
+    "CmdBalloonHover", "Balloon Hover Labels On / Off",
 ];
 
 // removed slots are dropped: nothing outside the generators should see them

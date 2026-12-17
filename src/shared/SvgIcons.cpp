@@ -411,6 +411,15 @@ const char* gIconEditAnnotations =
   <path d="M13.5 6.5l4 4" />
 </svg>)";
 
+// a drawing balloon: a numbered circle with its leader line and a cursor
+const char* gIconBalloonHover =
+    R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" stroke-width="1" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
+  <circle cx="9" cy="9" r="6" />
+  <path d="M8 7l1.5 -1v6" />
+  <path d="M13.3 13.3l3.2 3.2" />
+  <path d="M15 14l6 2.5l-2.5 1l-1 2.5z" />
+</svg>)";
+
 const char* gIconAnnotHighlight =
     R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" stroke-width="1" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
   <path d="M4 17l4 3l10 -12a2.8 2.8 0 0 0 -4 -4l-10 13" />

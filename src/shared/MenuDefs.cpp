@@ -466,6 +466,10 @@ MenuDef menuDefView[] = {
         CmdBalloons,
     },
     {
+        TrN("風船ホバー表示"),
+        CmdBalloonHover,
+    },
+    {
         TrN("Mo&use Mode"),
         menuDefMouseMode,
     },

@@ -485,6 +485,8 @@ static ToolbarButtonInfo gToolbarButtons[] = {
     {gIconSearch, CmdFindFirst, TrN("Find")},
     {nullptr, 0, {}}, // separator
     {gIconEditAnnotations, CmdToggleEditPDF, TrN("Edit PDF")},
+    {nullptr, 0, {}}, // separator
+    {gIconBalloonHover, CmdBalloonHover, TrN("風船ホバー表示（オン／オフ）")},
 };
 
 constexpr int kButtonsCount = dimof(gToolbarButtons);

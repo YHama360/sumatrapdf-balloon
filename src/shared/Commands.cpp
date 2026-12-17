@@ -460,6 +460,7 @@ const CommandInfo gCommands[] = {
     {CmdTranslateSelectionTooltip, "CmdTranslateSelectionTooltip\0", StrL("Translate Selection in Tooltip")},
     {CmdSetMouseMode, "CmdSetMouseMode\0", StrL("Next Mouse Mode")},
     {CmdBalloons, "CmdBalloons\0", StrL("Balloons (Drawing Hover Labels)")},
+    {CmdBalloonHover, "CmdBalloonHover\0", StrL("Balloon Hover Labels On / Off")},
 };
 const int gCommandsCount = dimofi(gCommands);
 

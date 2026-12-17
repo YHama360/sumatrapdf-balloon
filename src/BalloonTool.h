@@ -8,7 +8,15 @@
 struct MainWindow;
 struct Gfx;
 
+// shows / hides the tool's window; the mode keeps working while it is hidden
 void ToggleBalloonPanel(MainWindow*);
+// hover mode on / off (the toolbar button), with or without the window
+void ToggleBalloonHover(MainWindow*);
+bool BalloonPanelIsVisible(MainWindow*);
+bool BalloonHoverIsOn(MainWindow*);
+// the document of the window is about to change (tab switch, reload)
+void BalloonOnDocChanging(MainWindow*);
+// deletes the tool; only when the main window goes away
 void CloseBalloonPanel(MainWindow*);
 // true if Esc was used up by the tool
 bool BalloonOnEsc(MainWindow*);

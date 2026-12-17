@@ -26,6 +26,7 @@
 #include "Notifications.h"
 #include "Theme.h"
 #include "Translations.h"
+#include "Toolbar.h"
 #include "shared/PdfToolsCommon.h"
 #include "BalloonTool.h"
 
@@ -79,7 +80,8 @@ struct BalloonPanel : WindowBase {
     MainWindow* win = nullptr;
     u64 gen = 0;
     BalloonMode mode = BalloonMode::View;
-    std::string dataPath; // utf-8
+    std::string loadedDoc; // utf-8, the document the data below is for
+    std::string dataPath;  // utf-8
     std::vector<Balloon> balloons;
     std::vector<BalloonText> texts;
     int selected = -1;
@@ -104,7 +106,9 @@ struct BalloonPanel : WindowBase {
     VirtButton* copyBtn = nullptr;
     VirtButton* clearBtn = nullptr;
 
-    bool Create(MainWindow*);
+    bool Create(MainWindow*, bool show);
+    void EnsureDoc();
+    void CancelPress();
     void OnModeChanged();
     void SetMode(BalloonMode);
     void UpdateHelp();
@@ -368,7 +372,7 @@ void BalloonPanel::Load() {
     balloons.clear();
     texts.clear();
     std::string raw;
-    if (!BlReadWholeFile(dataPath, raw)) {
+    if (dataPath.empty() || !BlReadWholeFile(dataPath, raw)) {
         return;
     }
     std::string data = BlDecodeText(raw);
@@ -391,6 +395,9 @@ void BalloonPanel::Load() {
 }
 
 void BalloonPanel::Save() {
+    if (dataPath.empty()) {
+        return;
+    }
     std::string out = "SumatraBalloons\t1\n";
     for (const Balloon& b : balloons) {
         out += "B\t" + std::to_string(b.pageNo) + "\t" + BlFloatStr(b.x) + "\t" + BlFloatStr(b.y) + "\t" + BlFloatStr(b.r) +
@@ -429,6 +436,37 @@ std::string BalloonPanel::NextNumber() const {
         }
     }
     return std::to_string(maxNo + 1);
+}
+
+void BalloonPanel::CancelPress() {
+    if (!pressed) {
+        return;
+    }
+    if (dragIdx >= 0 && dragIdx < (int)balloons.size()) {
+        balloons[dragIdx] = dragOrig;
+    }
+    pressed = false;
+    ReleaseCapture();
+}
+
+// the data follows the document of the current tab
+void BalloonPanel::EnsureDoc() {
+    if (!win) {
+        return;
+    }
+    WindowTab* tab = win->CurrentTab();
+    std::string doc = tab ? BlFromStr(tab->filePath) : std::string();
+    if (doc == loadedDoc) {
+        return;
+    }
+    CancelPress();
+    loadedDoc = doc;
+    dataPath = doc.empty() ? std::string() : doc + ".balloons.txt";
+    selected = -1;
+    lastHover = -1;
+    lastRadius = 0;
+    saveErrorShown = false;
+    Load();
 }
 
 //--- geometry
@@ -508,10 +546,7 @@ void BalloonPanel::UpdateHelp() {
 }
 
 void BalloonPanel::SetMode(BalloonMode m) {
-    if (pressed) {
-        pressed = false;
-        ReleaseCapture();
-    }
+    CancelPress();
     mode = m;
     lastHover = -1;
     if (m != BalloonMode::Edit) {
@@ -523,6 +558,7 @@ void BalloonPanel::SetMode(BalloonMode m) {
     UpdateHelp();
     if (win) {
         win->RedrawCanvas();
+        ToolbarUpdateStateForWindow(win, false);
     }
 }
 
@@ -545,6 +581,14 @@ void BalloonPanel::AddToCollected(const std::string& s) {
     int n = (int)SendMessageW(collected->hwnd, WM_GETTEXTLENGTH, 0, 0);
     SendMessageW(collected->hwnd, EM_SETSEL, (WPARAM)n, (LPARAM)n);
     SendMessageW(collected->hwnd, EM_SCROLLCARET, 0, 0);
+    if (win && !IsWindowVisible(hwnd)) {
+        std::string msg = "集めた文字に追加: " + s;
+        size_t nl = msg.find('\n');
+        if (nl != std::string::npos) {
+            msg = msg.substr(0, nl) + " ...";
+        }
+        ShowTemporaryNotification(win, BlS(msg), 2000);
+    }
 }
 
 void BalloonPanel::CopyCollected(VirtMouseEvent*) {
@@ -562,8 +606,12 @@ void BalloonPanel::ClearCollected(VirtMouseEvent*) {
     collected->SetText(StrL(""));
 }
 
+// the close button only hides the window; the mode keeps working
 void BalloonPanel::OnClose(WindowBase::CloseEvent*) {
-    CloseBalloonPanel(win);
+    SetIsVisible(false);
+    if (win) {
+        HwndSetFocus(win->hwndFrame);
+    }
 }
 
 void BalloonPanel::OnDestroy(WindowBase::DestroyEvent*) {
@@ -587,7 +635,7 @@ static Edit* BlNewPanelEdit(HWND parent, PlatformFont* font, int lines, bool rea
     return e;
 }
 
-bool BalloonPanel::Create(MainWindow* mainWin) {
+bool BalloonPanel::Create(MainWindow* mainWin, bool show) {
     win = mainWin;
     gen = ++gBalloonGen;
     SetFont(GetAppFont());
@@ -652,9 +700,7 @@ bool BalloonPanel::Create(MainWindow* mainWin) {
 
     layout = new Padding(box, DpiScaledInsets(8));
 
-    std::string docPath = BlFromStr(win->CurrentTab()->filePath);
-    dataPath = docPath + ".balloons.txt";
-    Load();
+    EnsureDoc();
     UpdateHelp();
 
     SizeToLayout(this, layout, DpiScale(460), 0, win->hwndFrame);
@@ -664,25 +710,70 @@ bool BalloonPanel::Create(MainWindow* mainWin) {
     SetWindowPos(hwnd, nullptr, rc.left + DpiScale(16), rc.top + DpiScale(16), 0, 0,
                  SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
     UpdateTheme();
-    SetIsVisible(true);
+    SetIsVisible(show);
     return true;
 }
 
-void ToggleBalloonPanel(MainWindow* win) {
+static BalloonPanel* GetOrCreatePanel(MainWindow* win, bool show) {
     if (win->balloonPanel) {
-        CloseBalloonPanel(win);
-        return;
+        return win->balloonPanel;
     }
     WindowTab* tab = win->CurrentTab();
     if (!win->AsFixed() || !tab || len(tab->filePath) == 0) {
-        return;
+        return nullptr;
     }
     auto* panel = new BalloonPanel();
     win->balloonPanel = panel;
-    if (!panel->Create(win)) {
+    if (!panel->Create(win, show)) {
         win->balloonPanel = nullptr;
         delete panel;
+        return nullptr;
     }
+    return panel;
+}
+
+void ToggleBalloonPanel(MainWindow* win) {
+    if (auto* p = win->balloonPanel) {
+        bool visible = IsWindowVisible(p->hwnd) != 0;
+        p->SetIsVisible(!visible);
+        if (visible) {
+            HwndSetFocus(win->hwndFrame);
+        }
+        return;
+    }
+    GetOrCreatePanel(win, true);
+}
+
+void ToggleBalloonHover(MainWindow* win) {
+    BalloonPanel* p = GetOrCreatePanel(win, false);
+    if (!p) {
+        return;
+    }
+    p->EnsureDoc();
+    bool on = p->mode != BalloonMode::Hover;
+    p->SetMode(on ? BalloonMode::Hover : BalloonMode::View);
+    Str msg = on ? StrL("風船ホバー表示：オン") : StrL("風船ホバー表示：オフ");
+    if (on && p->balloons.empty()) {
+        msg = StrL("風船ホバー表示：オン（この図面には円がまだありません。風船の窓の「編集」で置けます）");
+    }
+    ShowTemporaryNotification(win, msg, 2500);
+}
+
+bool BalloonPanelIsVisible(MainWindow* win) {
+    return win && win->balloonPanel && IsWindowVisible(win->balloonPanel->hwnd);
+}
+
+bool BalloonHoverIsOn(MainWindow* win) {
+    return win && win->balloonPanel && win->balloonPanel->mode == BalloonMode::Hover;
+}
+
+void BalloonOnDocChanging(MainWindow* win) {
+    auto* p = win ? win->balloonPanel : nullptr;
+    if (!p) {
+        return;
+    }
+    p->CancelPress();
+    p->lastHover = -1;
 }
 
 void CloseBalloonPanel(MainWindow* win) {
@@ -691,10 +782,7 @@ void CloseBalloonPanel(MainWindow* win) {
     }
     auto* panel = win->balloonPanel;
     win->balloonPanel = nullptr;
-    if (panel->pressed) {
-        panel->pressed = false;
-        ReleaseCapture();
-    }
+    panel->CancelPress();
     panel->win = nullptr;
     panel->SetIsVisible(false);
     panel->ScheduleDelete();
@@ -707,16 +795,16 @@ bool BalloonOnEsc(MainWindow* win) {
         return false;
     }
     if (p->pressed) {
-        if (p->dragIdx >= 0 && p->dragIdx < (int)p->balloons.size()) {
-            p->balloons[p->dragIdx] = p->dragOrig;
-        }
-        p->pressed = false;
-        ReleaseCapture();
+        p->CancelPress();
         win->RedrawCanvas();
         return true;
     }
     if (p->mode != BalloonMode::View) {
+        bool wasHover = p->mode == BalloonMode::Hover;
         p->SetMode(BalloonMode::View);
+        if (wasHover && !IsWindowVisible(p->hwnd)) {
+            ShowTemporaryNotification(win, StrL("風船ホバー表示：オフ"), 2000);
+        }
         return true;
     }
     return false;
@@ -978,6 +1066,7 @@ bool BalloonTableWnd::Create(BalloonPanel* p) {
 }
 
 void BalloonPanel::OpenTable(VirtMouseEvent*) {
+    EnsureDoc();
     auto* wnd = new BalloonTableWnd();
     if (!wnd->Create(this)) {
         delete wnd;
@@ -1047,6 +1136,9 @@ static void BlCreateBalloonAt(BalloonPanel* p, DisplayModel* dm, Point pt) {
 
 bool BalloonOnLeftDown(MainWindow* win, Point pt, WPARAM key) {
     auto* p = win->balloonPanel;
+    if (p) {
+        p->EnsureDoc();
+    }
     if (!p || p->mode != BalloonMode::Edit) {
         return false;
     }
@@ -1084,6 +1176,9 @@ bool BalloonOnLeftDown(MainWindow* win, Point pt, WPARAM key) {
 
 bool BalloonOnMouseMove(MainWindow* win, Point pt, WPARAM key) {
     auto* p = win->balloonPanel;
+    if (p) {
+        p->EnsureDoc();
+    }
     if (!p || p->mode == BalloonMode::View || (key & (MK_RBUTTON | MK_MBUTTON))) {
         return false;
     }
@@ -1132,6 +1227,9 @@ bool BalloonOnMouseMove(MainWindow* win, Point pt, WPARAM key) {
 
 bool BalloonOnLeftUp(MainWindow* win, Point pt) {
     auto* p = win->balloonPanel;
+    if (p) {
+        p->EnsureDoc();
+    }
     if (!p || p->mode != BalloonMode::Edit) {
         return false;
     }
@@ -1157,6 +1255,9 @@ bool BalloonOnLeftUp(MainWindow* win, Point pt) {
 
 bool BalloonOnDblClk(MainWindow* win, Point pt, WPARAM key) {
     auto* p = win->balloonPanel;
+    if (p) {
+        p->EnsureDoc();
+    }
     if (!p || p->mode == BalloonMode::View) {
         return false;
     }
@@ -1188,6 +1289,9 @@ bool BalloonOnDblClk(MainWindow* win, Point pt, WPARAM key) {
 
 bool BalloonOnSetCursor(MainWindow* win) {
     auto* p = win->balloonPanel;
+    if (p) {
+        p->EnsureDoc();
+    }
     if (!p || p->mode != BalloonMode::Edit || win->mouseAction != MouseAction::None) {
         return false;
     }
@@ -1294,6 +1398,9 @@ static void BlDrawTooltip(Gfx* gfx, PlatformFont* font, Rect client, Point pt, c
 
 void PaintBalloons(MainWindow* win, Gfx* gfx) {
     auto* p = win->balloonPanel;
+    if (p) {
+        p->EnsureDoc();
+    }
     DisplayModel* dm = win->AsFixed();
     if (!p || !dm || p->mode == BalloonMode::View) {
         return;

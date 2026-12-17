@@ -4797,7 +4797,7 @@ void LoadModelIntoTab(WindowTab* tab) {
     StripGroupOnSelected(win, tab);
     ReadingAutoScrollHideBar(win);
     CloseMeasurement(win);
-    CloseBalloonPanel(win);
+    BalloonOnDocChanging(win);
     ReadingBarCancelDrag(win);
     // Document content is about to change; drop any page-element / about-page tip
     // so it cannot linger over the new document.
@@ -5247,7 +5247,7 @@ static void CloseDocumentInCurrentTab(MainWindow* win, bool keepUIEnabled, bool 
         EndAnnotContentsEdit(true);
     }
     CloseMeasurement(win);
-    CloseBalloonPanel(win);
+    BalloonOnDocChanging(win);
     CancelAnnotationPlacement(win);
     // signing writes into this document's engine; a tab switch or close would
     // leave the hidden placement dialog aimed at a dead model
@@ -12706,6 +12706,10 @@ static LRESULT FrameOnCommand(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, L
 
         case CmdBalloons:
             ToggleBalloonPanel(win);
+            break;
+
+        case CmdBalloonHover:
+            ToggleBalloonHover(win);
             break;
 
         case CmdConfigurePageGrid:

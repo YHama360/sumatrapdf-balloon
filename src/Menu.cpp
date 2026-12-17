@@ -34,6 +34,7 @@
 #include "SumatraPDF.h"
 #include "Canvas.h"
 #include "MainWindow.h"
+#include "BalloonTool.h"
 #include "ImageReplace.h"
 #include "AIChatTypes.h"
 #include "WindowTab.h"
@@ -917,7 +918,8 @@ static void MenuUpdateStateForWindow(MainWindow* win) {
     MenuSetChecked(win->menu, CmdToggleTransparencyGrid, ShowTransparencyGrid());
     MenuSetChecked(win->menu, CmdTogglePageGrid, ShowPageGrid());
     MenuSetChecked(win->menu, CmdMeasure, win->measurementToolbar != nullptr);
-    MenuSetChecked(win->menu, CmdBalloons, win->balloonPanel != nullptr);
+    MenuSetChecked(win->menu, CmdBalloons, BalloonPanelIsVisible(win));
+    MenuSetChecked(win->menu, CmdBalloonHover, BalloonHoverIsOn(win));
     MenuSetChecked(win->menu, CmdToggleImages, ShowImageOutlines());
     MenuSetChecked(win->menu, CmdDebugShowFitContentArea, ShowFitContentArea());
     MenuSetEnabled(win->menu, CmdTabGroupSave, HasOpenedDocuments(win));

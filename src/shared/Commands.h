@@ -453,8 +453,9 @@ enum {
     CmdTranslateSelectionTooltip = 647,
     CmdSetMouseMode = 648,
     CmdBalloons = 649,
+    CmdBalloonHover = 650,
 
-    CmdLast = 649,
+    CmdLast = 650,
     CmdFirstCustom = CmdLast + 100,
 
     // aliases, at the end to not mess ordering
